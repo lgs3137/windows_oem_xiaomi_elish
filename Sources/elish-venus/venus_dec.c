@@ -158,6 +158,10 @@ typedef struct _VENUS_DMA_BUF {
     BOOLEAN queued;
     BOOLEAN registered;
     BOOLEAN fromReserved;   /* f680: carved out of the UEFI "Venus Reserved" block */
+    BOOLEAN fromSmmu;       /* f684: scattered pages mapped behind an SMMU stage-1 IOVA */
+    BOOLEAN external;       /* GPU-owned BO attached via IOCTL_IRIS_ATTACH_GPU_BUFS */
+    ULONG   gemHandle;
+    VOID   *dmaCookie;
 } VENUS_DMA_BUF;
 
 typedef struct _VENUS_FBD_ENTRY {
@@ -206,6 +210,8 @@ typedef struct _VENUS_SESSION {
     ULONG           readyCount;
 
     BOOLEAN         started;
+    BOOLEAN         zcWaitingBufs; /* ZC: SESSION_CONTINUE deferred until GPU bufs attached */
+    BOOLEAN         zcContinued;
     BOOLEAN         seqChanged;
     BOOLEAN         seqInsufficient;
     BOOLEAN         eosSeen;
@@ -424,6 +430,34 @@ static BOOLEAN VenusAllocDmaEx(ULONG size, ULONG bufType, BOOLEAN cached, VENUS_
     }
     boundary.QuadPart = 0;
 
+    /* f684: with Venus SMMU stage-1 live, every buffer is scattered pages behind an IOVA;
+     * the firmware sees only the IOVA, so 48 MiB scratch / 96 MiB scratch1 / 1440p+ DPB
+     * no longer need physically contiguous memory. */
+    if (VenusSmmuIsReady()) {
+        ULONG64 iova = 0;
+        PMDL mdl = VenusSmmuAllocPages(aligned, cached, &iova);
+        if (mdl != NULL) {
+            PVOID smmuVa = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
+            if (smmuVa != NULL) {
+                RtlZeroMemory(smmuVa, aligned);
+                out->va = smmuVa;
+                out->pa = iova;
+                out->mdl = mdl;
+                out->size = aligned;
+                out->bufType = bufType;
+                out->cached = cached;
+                out->queued = FALSE;
+                out->registered = FALSE;
+                out->fromReserved = FALSE;
+                out->fromSmmu = TRUE;
+                return TRUE;
+            }
+            VenusSmmuFreePages(mdl, iova, aligned);
+        }
+        VLog("[dec] VenusAllocDma(%u, type=%u) SMMU alloc failed, trying contiguous\r\n",
+             aligned, bufType);
+    }
+
     for (w = 0; w < RTL_NUMBER_OF(windows); w++) {
         low.QuadPart  = windows[w].low;
         high.QuadPart = windows[w].high;
@@ -485,8 +519,109 @@ static BOOLEAN VenusAllocDma(ULONG size, ULONG bufType, VENUS_DMA_BUF *out)
     return VenusAllocDmaEx(size, bufType, FALSE, out);
 }
 
+/* Cross-driver GEM DMA-BUF pin/unpin via \Callback\ElishA650GemDmaBuf (elishgpu.sys). */
+#define VENUS_DMABUF_CALLBACK_NAME  L"\\Callback\\ElishA650GemDmaBuf"
+#define VENUS_DMABUF_MAGIC          0x41374442u
+#define VENUS_DMABUF_VERSION        1u
+#define VENUS_DMABUF_OP_PIN         1u
+#define VENUS_DMABUF_OP_UNPIN       2u
+
+typedef struct _VENUS_DMABUF_REQ {
+    unsigned int       Magic;
+    unsigned int       Version;
+    unsigned int       Op;
+    unsigned int       GemHandle;
+    void              *OwnerProcess;
+    void              *Cookie;
+    void              *OutMdl;
+    unsigned long long OutSize;
+    unsigned int       OutFlags;
+    int                OutStatus;
+} VENUS_DMABUF_REQ;
+
+static PCALLBACK_OBJECT g_venusDmaBufCb = NULL;
+
+static NTSTATUS VenusDmaBufEnsure(VOID)
+{
+    if (g_venusDmaBufCb != NULL) {
+        return STATUS_SUCCESS;
+    }
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES oa;
+    NTSTATUS st;
+    RtlInitUnicodeString(&name, VENUS_DMABUF_CALLBACK_NAME);
+    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    st = ExCreateCallback(&g_venusDmaBufCb, &oa, FALSE, TRUE);
+    if (!NT_SUCCESS(st) || g_venusDmaBufCb == NULL) {
+        g_venusDmaBufCb = NULL;
+        VLog("[zc] open %wZ failed st=0x%08X\r\n", &name, st);
+        return st;
+    }
+    VLog("[zc] GEM DMA-BUF callback opened\r\n");
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS VenusDmaBufPin(ULONG gemHandle, PMDL *mdlOut, ULONG *sizeOut, VOID **cookieOut)
+{
+    VENUS_DMABUF_REQ req;
+    NTSTATUS st;
+    if (!NT_SUCCESS(VenusDmaBufEnsure())) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    RtlZeroMemory(&req, sizeof(req));
+    req.Magic = VENUS_DMABUF_MAGIC;
+    req.Version = VENUS_DMABUF_VERSION;
+    req.Op = VENUS_DMABUF_OP_PIN;
+    req.GemHandle = gemHandle;
+    req.OwnerProcess = PsGetCurrentProcess();
+    ExNotifyCallback(g_venusDmaBufCb, &req, NULL);
+    st = (NTSTATUS)req.OutStatus;
+    if (!NT_SUCCESS(st) || req.OutMdl == NULL || req.OutSize == 0) {
+        VLog("[zc] PIN gem=%u failed st=0x%08X\r\n", gemHandle, st);
+        return NT_SUCCESS(st) ? STATUS_NOT_FOUND : st;
+    }
+    *mdlOut = (PMDL)req.OutMdl;
+    *sizeOut = (ULONG)req.OutSize;
+    *cookieOut = req.Cookie;
+    return STATUS_SUCCESS;
+}
+
+static VOID VenusDmaBufUnpin(ULONG gemHandle, VOID *cookie)
+{
+    VENUS_DMABUF_REQ req;
+    if (g_venusDmaBufCb == NULL) {
+        return;
+    }
+    RtlZeroMemory(&req, sizeof(req));
+    req.Magic = VENUS_DMABUF_MAGIC;
+    req.Version = VENUS_DMABUF_VERSION;
+    req.Op = VENUS_DMABUF_OP_UNPIN;
+    req.GemHandle = gemHandle;
+    req.OwnerProcess = PsGetCurrentProcess();
+    req.Cookie = cookie;
+    ExNotifyCallback(g_venusDmaBufCb, &req, NULL);
+}
+
 static VOID VenusFreeDma(VENUS_DMA_BUF *b)
 {
+    if (b == NULL) {
+        return;
+    }
+    if (b->external) {
+        if (b->pa != 0) {
+            VenusSmmuUnmapRange(b->pa, b->size);
+        }
+        if (b->dmaCookie != NULL) {
+            VenusDmaBufUnpin(b->gemHandle, b->dmaCookie);
+        }
+        RtlZeroMemory(b, sizeof(*b));
+        return;
+    }
+    if (b->fromSmmu && b->mdl != NULL) {
+        VenusSmmuFreePages(b->mdl, b->pa, b->size);
+        RtlZeroMemory(b, sizeof(*b));
+        return;
+    }
     if (b->mdl != NULL) {
         IoFreeMdl(b->mdl);
     }
@@ -623,7 +758,8 @@ static VOID VenusQueueAllFreeDpbBufs(VENUS_SESSION *s)
 static BOOLEAN VenusQueueFtb(VENUS_SESSION *s, ULONG idx)
 {
     HFI_SESSION_FTB_PKT pkt;
-    if (idx >= s->outBufCount || s->outBufs[idx].va == NULL || s->outBufs[idx].queued) {
+    if (idx >= s->outBufCount || (!s->outBufs[idx].external && s->outBufs[idx].va == NULL) ||
+        s->outBufs[idx].queued) {
         return FALSE;
     }
     RtlZeroMemory(&pkt, sizeof(pkt));
@@ -648,7 +784,7 @@ static VOID VenusQueueAllFreeOutBufs(VENUS_SESSION *s)
 {
     ULONG i;
     for (i = 0; i < s->outBufCount; i++) {
-        if (!s->outBufs[i].queued && s->outBufs[i].va != NULL) {
+        if (!s->outBufs[i].queued && (s->outBufs[i].va != NULL || s->outBufs[i].external)) {
             (VOID)VenusQueueFtb(s, i);
         }
     }
@@ -1103,10 +1239,18 @@ static BOOLEAN VenusReattachScratchBuffers(VENUS_SESSION *s)
 
 static BOOLEAN VenusReconfigOutput(VENUS_SESSION *s)
 {
-    VLog("[dec] ReconfigOutput insufficient=%u %ux%u\r\n", s->seqInsufficient ? 1u : 0u, s->width, s->height);
+    BOOLEAN zc = (s->openFlags & WIN_IRIS_OPEN_FLAG_EXTERNAL_OUT_BUFS) != 0;
+    VLog("[dec] ReconfigOutput insufficient=%u %ux%u zc=%u\r\n", s->seqInsufficient ? 1u : 0u,
+         s->width, s->height, zc ? 1u : 0u);
     s->seqChanged = FALSE;
     s->seqInsufficient = FALSE;
 
+    if (zc) {
+        if (s->outBufCount > 0 && s->outBufSize > s->outBufs[0].size) {
+            VLog("[dec] ZC attached buffer too small (%u < %u)\r\n", s->outBufs[0].size, s->outBufSize);
+            return FALSE;
+        }
+    } else
     /* Reallocate output/DPB buffers if SPS resolution grew beyond initial allocation */
     if (s->outBufCount == 0 || s->outBufSize > s->outBufs[0].size) {
         ULONG i, cnt = (s->outBufCount > 0) ? s->outBufCount : 20u;
@@ -1145,11 +1289,13 @@ static BOOLEAN VenusReconfigOutput(VENUS_SESSION *s)
                            HFI_BUFFER_OUTPUT2, s->width, s->height);
     (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
                            HFI_BUFFER_OUTPUT, s->dpbBufCount, s->dpbBufCount);
-    (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
-                           HFI_BUFFER_OUTPUT2, s->outBufCount, s->outBufCount);
-    if (s->outBufCount > 0) {
+    {
+        ULONG zcPlanCnt = (s->outBufCount > 0) ? s->outBufCount : IRIS_ZC_MAX_BUFS;
+        ULONG zcPlanSize = (s->outBufCount > 0) ? s->outBufs[0].size : ALIGN_UP(s->outBufSize, 4096u);
+        (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
+                               HFI_BUFFER_OUTPUT2, zcPlanCnt, zcPlanCnt);
         (VOID)VenusSetProp2U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL,
-                               HFI_BUFFER_OUTPUT2, s->outBufs[0].size);
+                               HFI_BUFFER_OUTPUT2, zcPlanSize);
     }
     if (!VenusStepPoll(s, "RECONF_PROPS")) {
         return FALSE;
@@ -1159,12 +1305,20 @@ static BOOLEAN VenusReconfigOutput(VENUS_SESSION *s)
         return FALSE;
     }
 
+    if (zc && s->outBufCount == 0) {
+        /* GPU output buffers are attached later via IOCTL_IRIS_ATTACH_GPU_BUFS. */
+        s->zcWaitingBufs = TRUE;
+        VLog("[dec] ZC waiting for GPU output buffers (need %u x %u)\r\n", 16u, s->outBufSize);
+        return TRUE;
+    }
+
     if (!VenusSendSessionSimple(s->sessionId, HFI_CMD_SESSION_CONTINUE)) {
         return FALSE;
     }
     if (!VenusStepPoll(s, "SESSION_CONTINUE")) {
         return FALSE;
     }
+    s->zcContinued = TRUE;
 
     VenusQueueAllFreeDpbBufs(s);
     VenusQueueAllFreeOutBufs(s);
@@ -1214,8 +1368,8 @@ static NTSTATUS VenusOpenSession(const WIN_IRIS_OPEN_REQ *req, WIN_IRIS_OPEN_RES
     s->openFlags = req->flags;
     VenusCalcNv12Layout(w, h, &s->yStride, &s->yScanlines, &s->outBufSize);
 
-    VLog("[dec] OPEN_SESSION sid=0x%08X codec=%u(0x%X) %ux%u flags=0x%X\r\n",
-         s->sessionId, s->codec, s->hfiCodec, w, h, req->flags);
+    VLog("[dec] OPEN_SESSION sid=0x%08X pid=%u codec=%u(0x%X) %ux%u flags=0x%X\r\n",
+         s->sessionId, (ULONG)(ULONG_PTR)PsGetCurrentProcessId(), s->codec, s->hfiCodec, w, h, req->flags);
 
     /* Enable firmware debug log queue (HFI_PROPERTY_SYS_DEBUG_CONFIG = 1, ERROR|FATAL, QUEUE) */
     {
@@ -1309,18 +1463,24 @@ static NTSTATUS VenusOpenSession(const WIN_IRIS_OPEN_REQ *req, WIN_IRIS_OPEN_RES
         }
     }
 
-    for (i = 0; i < outCnt; i++) {
-        ULONG allocOut = (outSize < 131072u) ? 131072u : outSize;
-        if (!VenusAllocDmaEx(allocOut, HFI_BUFFER_OUTPUT2, TRUE, &s->outBufs[i])) {
-            VLog("[dec] output buffer %u/%u alloc failed - continuing with %u\r\n",
-                 i, outCnt, s->outBufCount);
-            break;
+    if ((req->flags & WIN_IRIS_OPEN_FLAG_EXTERNAL_OUT_BUFS) != 0) {
+        /* Zero-copy GPU output buffers: do not allocate internal OPB; wait for ATTACH_GPU_BUFS. */
+        s->outBufCount = 0;
+        VLog("[dec] OPEN_SESSION ZC mode: internal outBufs skipped (need %u x %u)\r\n", outCnt, outSize);
+    } else {
+        for (i = 0; i < outCnt; i++) {
+            ULONG allocOut = (outSize < 131072u) ? 131072u : outSize;
+            if (!VenusAllocDmaEx(allocOut, HFI_BUFFER_OUTPUT2, TRUE, &s->outBufs[i])) {
+                VLog("[dec] output buffer %u/%u alloc failed - continuing with %u\r\n",
+                     i, outCnt, s->outBufCount);
+                break;
+            }
+            s->outBufCount++;
         }
-        s->outBufCount++;
-    }
-    if (s->outBufCount < 4u) {
-        VLog("[dec] not enough output buffers (%u) - session cannot continue\r\n", s->outBufCount);
-        goto fail_end;
+        if (s->outBufCount < 4u) {
+            VLog("[dec] not enough output buffers (%u) - session cannot continue\r\n", s->outBufCount);
+            goto fail_end;
+        }
     }
 
     {
@@ -1330,11 +1490,13 @@ static NTSTATUS VenusOpenSession(const WIN_IRIS_OPEN_REQ *req, WIN_IRIS_OPEN_RES
                                HFI_BUFFER_INPUT, s->inBufCount, s->inBufCount);
         (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
                                HFI_BUFFER_OUTPUT, outCnt, outCnt);
-        (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
-                               HFI_BUFFER_OUTPUT2, s->outBufCount, s->outBufCount);
-        if (s->outBufCount > 0) {
+        {
+            ULONG zcPlanCnt = (s->outBufCount > 0) ? s->outBufCount : IRIS_ZC_MAX_BUFS;
+            ULONG zcPlanSize = (s->outBufCount > 0) ? s->outBufs[0].size : ALIGN_UP(s->outBufSize, 4096u);
+            (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
+                                   HFI_BUFFER_OUTPUT2, zcPlanCnt, zcPlanCnt);
             (VOID)VenusSetProp2U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL,
-                                   HFI_BUFFER_OUTPUT2, s->outBufs[0].size);
+                                   HFI_BUFFER_OUTPUT2, zcPlanSize);
         }
         if (!VenusStepPoll(s, "BUF_PROPS")) goto fail_end;
 
@@ -1460,6 +1622,14 @@ static NTSTATUS VenusDecodeFrame(PVOID sysBuf, ULONG inLen, ULONG outLen, ULONG 
     s = VenusFindSession(req.session_handle);
     if (s == NULL || !s->started) {
         return STATUS_INVALID_HANDLE;
+    }
+    {
+        static volatile LONG s_decCalls = 0;
+        LONG dc = InterlockedIncrement(&s_decCalls);
+        if (dc <= 12 || (dc % 240) == 0) {
+            VLog("[dec] DECODE #%ld sid=0x%X pid=%u in=%u flags=0x%X outLen=%u\r\n",
+                 dc, s->sessionId, (ULONG)(ULONG_PTR)PsGetCurrentProcessId(), req.in_bytes, req.flags, outLen);
+        }
     }
 
     nonblock = (req.flags & IRIS_DECODE_FLAG_NONBLOCK) != 0;
@@ -1636,6 +1806,345 @@ VOID VenusDecCleanupAll(VOID)
     KeReleaseMutex(&g_decLock, FALSE);
 }
 
+static ULONG VenusZcQueuedCount(VENUS_SESSION *s)
+{
+    ULONG i, n = 0;
+    for (i = 0; i < s->outBufCount; i++) {
+        if (s->outBufs[i].queued) n++;
+    }
+    return n;
+}
+
+static BOOLEAN VenusZcInReadyQ(VENUS_SESSION *s, ULONG idx)
+{
+    ULONG k;
+    for (k = 0; k < s->readyCount; k++) {
+        ULONG pos = (s->readyHead + k) % VENUS_READY_Q_SIZE;
+        if (s->readyQ[pos].bufIdx == idx) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Submit one compressed input buffer to Iris (shared by ZC decode path). */
+static NTSTATUS VenusZcSubmitInput(VENUS_SESSION *s, const UCHAR *data, ULONG len,
+                                   ULONG flags, ULONG64 timestamp)
+{
+    ULONG idx = 0xFFFFFFFFu, i;
+    HFI_SESSION_ETB_COMP_PKT etb;
+
+    for (i = 0; i < 100u; i++) {
+        ULONG k;
+        for (k = 0; k < s->inBufCount; k++) {
+            if (!s->inBufs[k].queued) { idx = k; break; }
+        }
+        if (idx != 0xFFFFFFFFu) break;
+        (VOID)VenusPollMessages(s, 0u, 0u, NULL);
+        {
+            LARGE_INTEGER d;
+            d.QuadPart = -10000ll;
+            KeDelayExecutionThread(KernelMode, FALSE, &d);
+        }
+    }
+    if (idx == 0xFFFFFFFFu || len > s->inBufs[idx].size) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (len > 0) {
+        RtlCopyMemory(s->inBufs[idx].va, data, len);
+    }
+    KeMemoryBarrier();
+    RtlZeroMemory(&etb, sizeof(etb));
+    etb.shdr.hdr.size = sizeof(etb);
+    etb.shdr.hdr.pkt_type = HFI_CMD_SESSION_EMPTY_BUFFER;
+    etb.shdr.session_id = s->sessionId;
+    etb.time_stamp_hi = (ULONG)(timestamp >> 32);
+    etb.time_stamp_lo = (ULONG)(timestamp & 0xFFFFFFFFu);
+    etb.flags = ((flags & IRIS_DECODE_FLAG_DRAIN) != 0) ? HFI_BUFFERFLAG_EOS : 0u;
+    etb.offset = 0u;
+    etb.alloc_len = s->inBufs[idx].size;
+    etb.filled_len = len;
+    etb.input_tag = idx + 1u;
+    etb.packet_buffer = (ULONG)s->inBufs[idx].pa;
+    etb.extradata_buffer = 0u;
+    s->inBufs[idx].queued = TRUE;
+    if (!HfiWriteCmd(&etb, sizeof(etb))) {
+        s->inBufs[idx].queued = FALSE;
+        return STATUS_DEVICE_BUSY;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS VenusAttachGpuBufs(PVOID sysBuf, ULONG inLen, ULONG outLen, ULONG *infoBytes)
+{
+    WIN_IRIS_ATTACH_BUFS_REQ req;
+    WIN_IRIS_ATTACH_BUFS_RESP *resp;
+    VENUS_SESSION *s;
+    ULONG i, attached = 0;
+    NTSTATUS st = STATUS_SUCCESS;
+
+    if (inLen < sizeof(req) || outLen < sizeof(*resp)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlCopyMemory(&req, sysBuf, sizeof(req));
+    /* Experimental zero-copy GPU output path is disabled until the external-BO
+     * DMA crash is resolved; UMD falls back to the stable legacy decode path. */
+    VLog("[zc] ATTACH rejected (experimental ZC disabled)\r\n");
+    return STATUS_NOT_SUPPORTED;
+    s = VenusFindSession(req.session_handle);
+    if (s == NULL || !s->started) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if ((s->openFlags & WIN_IRIS_OPEN_FLAG_EXTERNAL_OUT_BUFS) == 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (req.buf_count < 2u || req.buf_count > IRIS_ZC_MAX_BUFS) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (s->outBufCount > 0) {
+        /* Re-attach: tear down previous external buffers first */
+        for (i = 0; i < s->outBufCount; i++) {
+            VenusFreeDma(&s->outBufs[i]);
+        }
+        s->outBufCount = 0;
+    }
+    for (i = 0; i < req.buf_count; i++) {
+        PMDL mdl = NULL;
+        VOID *cookie = NULL;
+        ULONG realSize = 0, mapSize;
+        ULONG64 iova = 0;
+        if (req.gem_handles[i] == 0 || req.buf_sizes[i] < s->outBufSize) {
+            VLog("[zc] ATTACH buf %u invalid gem=%u size=%u need=%u\r\n",
+                 i, req.gem_handles[i], req.buf_sizes[i], s->outBufSize);
+            st = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        st = VenusDmaBufPin(req.gem_handles[i], &mdl, &realSize, &cookie);
+        if (!NT_SUCCESS(st)) {
+            break;
+        }
+        mapSize = ALIGN_UP(req.buf_sizes[i], PAGE_SIZE);
+        if (mapSize > realSize) {
+            mapSize = ALIGN_UP(realSize, PAGE_SIZE);
+        }
+        st = VenusSmmuMapMdl(mdl, mapSize, &iova);
+        if (!NT_SUCCESS(st)) {
+            VenusDmaBufUnpin(req.gem_handles[i], cookie);
+            break;
+        }
+        RtlZeroMemory(&s->outBufs[i], sizeof(s->outBufs[i]));
+        s->outBufs[i].pa = iova;
+        s->outBufs[i].size = mapSize;
+        s->outBufs[i].bufType = HFI_BUFFER_OUTPUT2;
+        s->outBufs[i].cached = FALSE;
+        s->outBufs[i].external = TRUE;
+        s->outBufs[i].fromSmmu = TRUE;
+        s->outBufs[i].gemHandle = req.gem_handles[i];
+        s->outBufs[i].dmaCookie = cookie;
+        s->outBufCount = ++attached;
+        VLog("[zc] ATTACH[%u] gem=%u size=%u iova=0x%llX\r\n",
+             i, req.gem_handles[i], mapSize, iova);
+    }
+    if (!NT_SUCCESS(st) || attached < 2u) {
+        for (i = 0; i < s->outBufCount; i++) {
+            VenusFreeDma(&s->outBufs[i]);
+        }
+        s->outBufCount = 0;
+        return NT_SUCCESS(st) ? STATUS_INSUFFICIENT_RESOURCES : st;
+    }
+
+    /* If SESSION_CONTINUE was deferred (SEQUENCE_CHANGED seen before attach), finish it now. */
+    if (s->zcWaitingBufs && !s->zcContinued) {
+        (VOID)VenusSetProp3U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
+                               HFI_BUFFER_OUTPUT2, s->outBufCount, s->outBufCount);
+        (VOID)VenusSetProp2U32(s->sessionId, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL,
+                               HFI_BUFFER_OUTPUT2, s->outBufs[0].size);
+        (VOID)VenusStepPoll(s, "ZC_PROPS");
+        if (!VenusSendSessionSimple(s->sessionId, HFI_CMD_SESSION_CONTINUE) ||
+            !VenusStepPoll(s, "ZC_CONTINUE")) {
+            return STATUS_UNSUCCESSFUL;
+        }
+        s->zcWaitingBufs = FALSE;
+        s->zcContinued = TRUE;
+        VenusQueueAllFreeDpbBufs(s);
+    }
+    /* Queue all attached buffers as OPB FTBs (if session already continued) */
+    if (s->zcContinued) {
+        VenusQueueAllFreeOutBufs(s);
+    }
+
+    resp = (WIN_IRIS_ATTACH_BUFS_RESP *)sysBuf;
+    RtlZeroMemory(resp, sizeof(*resp));
+    resp->status = 0;
+    resp->attached_count = attached;
+    resp->output_stride = s->yStride;
+    resp->output_height = s->yScanlines;
+    *infoBytes = sizeof(*resp);
+    VLog("[zc] ATTACH OK sid=0x%X count=%u continued=%u queued=%u\r\n",
+         s->sessionId, attached, s->zcContinued ? 1u : 0u, VenusZcQueuedCount(s));
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS VenusDecodeZc(PVOID sysBuf, ULONG inLen, ULONG outLen, ULONG *infoBytes)
+{
+    WIN_IRIS_DECODE_ZC_REQ req;
+    WIN_IRIS_DECODE_ZC_RESP *resp;
+    VENUS_SESSION *s;
+    ULONG i;
+    BOOLEAN nonblock;
+
+    if (inLen < sizeof(req) || outLen < sizeof(*resp)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlCopyMemory(&req, sysBuf, sizeof(req));
+    if (req.in_bytes > inLen - sizeof(req)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    s = VenusFindSession(req.session_handle);
+    if (s == NULL || !s->started) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if ((s->openFlags & WIN_IRIS_OPEN_FLAG_EXTERNAL_OUT_BUFS) == 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    nonblock = (req.flags & IRIS_DECODE_FLAG_NONBLOCK) != 0;
+
+    {
+        static volatile LONG s_zcCalls = 0;
+        LONG zcNo = InterlockedIncrement(&s_zcCalls);
+        if (zcNo <= 80 || (zcNo % 200) == 0) {
+            VLog("[zc] DEC #%ld sid=0x%X flags=0x%X in=%u rel=0x%X outCnt=%u ready=%u queued=%u\r\n",
+                 zcNo, s->sessionId, req.flags, req.in_bytes, req.release_buf_mask,
+                 s->outBufCount, s->readyCount, VenusZcQueuedCount(s));
+        }
+    }
+    resp = (WIN_IRIS_DECODE_ZC_RESP *)sysBuf;
+    RtlZeroMemory(resp, sizeof(*resp));
+    resp->out_width = s->yStride;
+    resp->out_height = s->yScanlines;
+    resp->crop_width = s->width;
+    resp->crop_height = s->height;
+    resp->bit_depth = 8u;
+    resp->frames_decoded = s->fbdCount;
+    resp->min_buf_count = 19u; /* UMD allocates min+5 = 24 GPU BOs (firmware needs >=18 @1080p, >=20 @1440p) */
+    resp->req_buf_size = ALIGN_UP(s->outBufSize, 4096u);
+    resp->hw_queued_count = VenusZcQueuedCount(s);
+
+    /* Release GPU-copied buffers back to Iris HW (bitmask of indices) */
+    if (req.release_buf_mask != 0u && s->outBufCount > 0) {
+        for (i = 0; i < s->outBufCount && i < 32u; i++) {
+            if ((req.release_buf_mask & (1u << i)) == 0u) continue;
+            if (s->outBufs[i].external && !s->outBufs[i].queued && !VenusZcInReadyQ(s, i) &&
+                s->zcContinued) {
+                (VOID)VenusQueueFtb(s, i);
+            }
+        }
+        resp->hw_queued_count = VenusZcQueuedCount(s);
+    }
+
+    /* No GPU output buffers attached yet: ask UMD to allocate & attach them. */
+    if (s->outBufCount == 0) {
+        if (req.in_bytes > 0) {
+            /* Queue the bitstream so firmware can signal SEQUENCE_CHANGED (and hold the ETB). */
+            NTSTATUS st = VenusZcSubmitInput(s, (const UCHAR *)sysBuf + sizeof(req),
+                                             req.in_bytes, req.flags, req.timestamp_us);
+            if (!NT_SUCCESS(st)) {
+                return st;
+            }
+            for (i = 0; i < 30u && !s->seqChanged && s->readyCount == 0 && !s->sessionError; i++) {
+                LARGE_INTEGER d;
+                d.QuadPart = -10000ll;
+                (VOID)VenusPollMessages(s, 0u, 0u, NULL);
+                if (s->seqChanged) {
+                    (VOID)VenusReconfigOutput(s);
+                    break;
+                }
+                KeDelayExecutionThread(KernelMode, FALSE, &d);
+            }
+        }
+        resp->status = IRIS_DECODE_STATUS_NEED_BUFS;
+        resp->hw_queued_count = 0;
+        *infoBytes = sizeof(*resp);
+        return STATUS_SUCCESS;
+    }
+
+    if (s->sessionError) {
+        resp->status = -5;
+        *infoBytes = sizeof(*resp);
+        return STATUS_SUCCESS;
+    }
+
+    /* Submit new bitstream if present */
+    if (req.in_bytes > 0) {
+        NTSTATUS st = VenusZcSubmitInput(s, (const UCHAR *)sysBuf + sizeof(req),
+                                         req.in_bytes, req.flags, req.timestamp_us);
+        if (!NT_SUCCESS(st)) {
+            return st;
+        }
+    }
+
+    /* Poll for sequence change / decoded frame */
+    {
+        ULONG waitMs = nonblock ? 0u : 500u;
+        ULONG64 start100ns = KeQueryInterruptTime();
+        ULONG64 deadline100ns = start100ns + (ULONG64)waitMs * 10000ull;
+        ULONG64 spinEnd100ns = start100ns + 40000ull;
+        for (;;) {
+            ULONG64 now100ns;
+            (VOID)VenusPollMessages(s, 0u, 0u, NULL);
+            if (s->seqChanged) {
+                (VOID)VenusReconfigOutput(s);
+            }
+            if (s->readyCount > 0 || s->eosSeen || s->sessionError || s->zcWaitingBufs) {
+                break;
+            }
+            now100ns = KeQueryInterruptTime();
+            if (waitMs == 0u || now100ns >= deadline100ns) {
+                break;
+            }
+            if (now100ns < spinEnd100ns) {
+                KeStallExecutionProcessor(50);
+            } else {
+                LARGE_INTEGER d;
+                d.QuadPart = -10000ll;
+                KeDelayExecutionThread(KernelMode, FALSE, &d);
+            }
+        }
+    }
+
+    resp->hw_queued_count = VenusZcQueuedCount(s);
+    if (s->zcWaitingBufs && !s->zcContinued) {
+        resp->status = IRIS_DECODE_STATUS_NEED_BUFS;
+        *infoBytes = sizeof(*resp);
+        return STATUS_SUCCESS;
+    }
+    if (s->sessionError) {
+        resp->status = -5;
+        *infoBytes = sizeof(*resp);
+        return STATUS_SUCCESS;
+    }
+    if (s->readyCount > 0) {
+        VENUS_FBD_ENTRY e = s->readyQ[s->readyHead];
+        s->readyHead = (s->readyHead + 1u) % VENUS_READY_Q_SIZE;
+        s->readyCount--;
+        resp->status = IRIS_DECODE_STATUS_OK;
+        resp->buf_index = e.bufIdx;
+        resp->out_width = s->yStride;
+        resp->out_height = s->yScanlines;
+        resp->crop_width = e.width ? e.width : s->width;
+        resp->crop_height = e.height ? e.height : s->height;
+        resp->bit_depth = 8u;
+        resp->picture_type = e.picType;
+        resp->timestamp_us = e.pts;
+        resp->frames_decoded = s->fbdCount;
+        resp->hw_queued_count = VenusZcQueuedCount(s);
+        VLog("[zc] OK idx=%u ts=%llu hwq=%u\r\n", resp->buf_index, resp->timestamp_us, resp->hw_queued_count);
+        *infoBytes = sizeof(*resp);
+        return STATUS_SUCCESS;
+    }
+    resp->status = IRIS_DECODE_STATUS_NEED_MORE_INPUT;
+    *infoBytes = sizeof(*resp);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS VenusDecHandleIoctl(ULONG code, PVOID sysBuf, ULONG inLen, ULONG outLen, ULONG *infoBytes)
 {
     NTSTATUS st = STATUS_INVALID_DEVICE_REQUEST;
@@ -1685,6 +2194,14 @@ NTSTATUS VenusDecHandleIoctl(ULONG code, PVOID sysBuf, ULONG inLen, ULONG outLen
             RtlCopyMemory(&req, sysBuf, sizeof(req));
             st = VenusCloseSession(req.session_handle);
         }
+        break;
+
+    case IOCTL_IRIS_ATTACH_GPU_BUFS:
+        st = VenusAttachGpuBufs(sysBuf, inLen, outLen, infoBytes);
+        break;
+
+    case IOCTL_IRIS_DECODE_ZC:
+        st = VenusDecodeZc(sysBuf, inLen, outLen, infoBytes);
         break;
 
     default:

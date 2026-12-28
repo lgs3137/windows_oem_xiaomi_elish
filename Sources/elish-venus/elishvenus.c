@@ -12,7 +12,7 @@
  *
  * The Venus IP is a separate power domain with its own firmware, its own SMMU
  * stage-2 programming and its own HFI queues, which is why it is a separate driver
- * instead of part of elishrgpu (the display driver must stay untouched).
+ * instead of part of elishgpu (the display driver must stay untouched).
  */
 #include "venus_priv.h"
 
@@ -54,6 +54,7 @@ static ULONG           g_fwMdSize = 0;
 static PVOID           g_fwRegion = NULL;
 static ULONG           g_fwRegionSize = 0;
 static BOOLEAN         g_fwRegionIsMmio = FALSE;
+static ULONG64         g_fwRegionPa = 0;
 static BOOLEAN         g_pasBooted = FALSE;
 static PVOID           g_hfiAlloc = NULL;
 static ULONG           g_hfiAllocSize = 0;
@@ -458,13 +459,22 @@ VOID VLog(const CHAR *fmt, ...)
         if (!NT_SUCCESS(ZwCreateFile(&g_logFile, GENERIC_WRITE | SYNCHRONIZE, &oa, &io, NULL,
                                      FILE_ATTRIBUTE_NORMAL,
                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                     FILE_OVERWRITE_IF,
+                                     FILE_OPEN_IF,
                                      FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH,
                                      NULL, 0))) {
             g_logFile = NULL;
             return;
         }
         g_logOffset = 0;
+        {
+            FILE_STANDARD_INFORMATION fsi;
+            IO_STATUS_BLOCK qio;
+            RtlZeroMemory(&fsi, sizeof(fsi));
+            if (NT_SUCCESS(ZwQueryInformationFile(g_logFile, &qio, &fsi, sizeof(fsi), FileStandardInformation)) &&
+                fsi.EndOfFile.QuadPart > 0 && fsi.EndOfFile.QuadPart < 0x8000000LL) {
+                g_logOffset = (ULONG)fsi.EndOfFile.QuadPart;
+            }
+        }
     }
 
     at.QuadPart = g_logOffset;
@@ -993,6 +1003,7 @@ static NTSTATUS VenusLoadAndAuthTz(VOID)
     RtlZeroMemory(g_fwRegion, g_fwRegionSize);
 
     mdPa = MmGetPhysicalAddress(g_fwMd);
+    g_fwRegionPa = (ULONG64)regPa.QuadPart;
     VLog("[fw] mdPa=0x%llX regPa=0x%llX regionSize=0x%X (mmio=%u)\r\n",
          mdPa.QuadPart, regPa.QuadPart, g_fwRegionSize, g_fwRegionIsMmio ? 1u : 0u);
 
@@ -1198,6 +1209,18 @@ static VOID VenusBringUp(VOID)
         return;
     }
 
+    /* f684: switch the Venus stream from bypass to stage-1 translation only AFTER SYS_INIT,
+     * identity-mapping the HFI queue/SFR block and the firmware code/data carveout so the
+     * firmware's existing physical addresses keep working.  New session buffers are then
+     * allocated as scattered pages behind IOVAs (VenusAllocDmaEx), removing the 48/96 MiB
+     * contiguous-memory ceiling that broke 2K/4K sessions.  Soft failure keeps bypass. */
+    if (VenusSmmuActivate(g_smmu, g_hfiMemPa, g_hfiMemSize, g_fwRegionPa, g_fwRegionSize)) {
+        VLog("[init] Venus SMMU stage-1 ACTIVE (hfi=0x%llX+0x%X fw=0x%llX+0x%X)\r\n",
+             g_hfiMemPa, g_hfiMemSize, g_fwRegionPa, g_fwRegionSize);
+    } else {
+        VLog("[init] Venus SMMU stage-1 unavailable, staying on bypass/contiguous\r\n");
+    }
+
     g_info.init_rc = 0;
     VLog("[init] Venus Phase 2 HFI SYS_INIT SUCCESS! fw=\"%s\"\r\n", g_info.fw_version);
 }
@@ -1231,6 +1254,10 @@ static NTSTATUS DispatchIoctl(PDEVICE_OBJECT dev, PIRP irp)
             st = STATUS_SUCCESS;
         }
     } else {
+        if (code != IOCTL_IRIS_DECODE_FRAME && code != IOCTL_IRIS_DECODE_ZC) {
+            VLog("[ioctl] pid=%u code=0x%08X in=%u out=%u\r\n",
+                 (ULONG)(ULONG_PTR)PsGetCurrentProcessId(), code, inLen, outLen);
+        }
         st = VenusDecHandleIoctl(code, irp->AssociatedIrp.SystemBuffer, inLen, outLen, &infoBytes);
     }
 
@@ -1248,6 +1275,7 @@ static VOID DriverUnload(PDRIVER_OBJECT drv)
     UNREFERENCED_PARAMETER(drv);
 
     VenusDecCleanupAll();
+    VenusSmmuTeardown();
 
     IoDeleteSymbolicLink(&link1);
     IoDeleteSymbolicLink(&link2);

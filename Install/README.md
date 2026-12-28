@@ -1,4 +1,4 @@
-# 小米平板 5 Pro Windows 11 ARM64 完整编译与安装教程
+﻿# 小米平板 5 Pro Windows 11 ARM64 完整编译与安装教程
 
 ## 第一部分：准备工作
 
@@ -21,13 +21,17 @@ cd D:\windows_oem_xiaomi_elish\Install
 .\build-all.ps1
 ```
 
-脚本会构建并签名驱动源码：rgpu 使用专用 ARM64 KMD 构建脚本。首次运行或用户态文件不齐时，会自动调用 `build-mesa.ps1` 构建 DXVK D3D11 UMD 与 Mesa Turnip Vulkan ICD 的 ARM64/x64/x86 六个 DLL 和三份 ICD JSON；若九个运行文件均已存在，则复用现有用户态产物；`GPU_BUILD_INFO.txt` 只保存在 `Sources\elish-rgpu\out\build-info`，不是驱动包文件，也不参与安装预检。使用 `-BuildMesa` 默认重新编译全部六个用户态 DLL，但**不会清除或重新解压 Mesa 源码树**。可追加 `-MesaComponents DXVK` 只重编三个 DXVK D3D11 UMD，或 `-MesaComponents Turnip` 只重编三个 Mesa Turnip Vulkan ICD；也可传入 `-MesaComponents DXVK,Turnip` 显式选择两个组件。另一个未选择组件的 DLL/ICD 与构建缓存会保留。若未选择组件的包内文件缺失，脚本会先尝试从该组件已有的三架构构建缓存中复用 DLL/ICD；缓存也不存在时，所选组件仍会正常编译并生成带 `GPU_PACKAGE_INCOMPLETE.txt` 标记的部分构建目录，并暂缓 KMD SYS 签名和 CAT 生成。随后编译缺少的另一个组件，完整 payload 齐全后会自动完成签名和 CAT。部分包不能安装，`install-all.ps1` 会主动拒绝。仅在明确需要重置 Mesa 源码时额外使用 `-ForceMesaSource`。每次运行还会统一更新 `DriverVer`，重签 `Platform\Kona` 下 16 个驱动包的 SYS，并重建、签名各自的 CAT；同时重新生成并签名 `03_WLAN_QCA6390` 的 CAT，导出测试证书并生成离线注册表文件。
+脚本会构建并签名驱动源码。**默认不重编 GPU 用户态 DLL**：`elish-gpu` 仅编译 ARM64 KMD，并复用 `Platform\Drivers\16_elish-gpu` 中已经存在的 DXVK/Turnip DLL 与 ICD JSON。若所需用户态文件缺失，脚本会留下 `GPU_PACKAGE_INCOMPLETE.txt` 并延后 CAT/最终签名；不会自动调用 Mesa/DXVK 构建器。
 
-> 单独构建 PEP：`-Only elish-pep`。重编全部 DXVK/Turnip 用户态（复用已有源码和构建缓存）：`-Only 16_elish-rgpu -BuildMesa`。只重编 DXVK：追加 `-MesaComponents DXVK`；只重编 Turnip：追加 `-MesaComponents Turnip`。首次分别单独构建时，即使另一组件尚无产物，也会生成部分构建并延后签名/CAT；再构建另一组件即可完成完整驱动包。只有确实需要重置 Mesa 源码树时才加 `-ForceMesaSource`。若只改 KMD、且用户态 payload 已存在，可运行 `-Only 16_elish-rgpu`。详见 [rgpu 构建说明](../Sources/elish-rgpu/README.md)。
+`-BuildMesa` 构建三架构 DXVK D3D11 UMD、Mesa Turnip Vulkan ICD、Zink OpenGL 4.6 WGL 后端和 D3D12 UMD。`-MesaComponents DXVK` 或 `-MesaComponents Turnip` 可单独重建选中的组件。`-BuildD3D12` 可独立使用，也可和选定的 Mesa 组件一起使用。未选组件复用已有产物。缺少任何必需文件时，部分构建会延后签名和 CAT 生成，补齐后才能安装。`-MesaComponents`、`-ForceMesaSource` 和 `-CleanMesaBuild` 与 `-BuildMesa` 一起使用。
+
+GPU 固件不属于 INF/DriverStore 包。三份 A650 固件唯一存放在 `Platform\Extensions\Firmware\System32_drivers\elish-gpu`，由 `Install\install-all.ps1` 独立复制并校验到 `%SystemRoot%\System32\drivers\elish-gpu`。`elishgpu.inf` 只安装 `elishgpu.sys`。Mesa/DXVK 上游源码、构建树和中间产物位于 `Sources\elish-gpu\out`；与驱动直接关联的 overlay、补丁脚本和自定义源码位于 `Sources\elish-gpu` 根目录（`mesa-overlay`、`turnip-overlay`、`dxvk-overlay`、`d3d12-source`），vkd3d 上游 clone 与构建树位于 `out\d3d12`；`out` 只存放上游完整基础源码、构建中间件、构建树与产物。
+
+> 使用 `-Only elish-pep` 单独构建 PEP，使用 `-Only 16_elish-gpu -BuildMesa` 重编全部 GPU 用户态组件，使用 `-Only 16_elish-gpu -BuildD3D12` 单独重编 D3D12 用户态。只改 KMD 且用户态文件已齐备时可运行 `-Only 16_elish-gpu`。详见 [elish-gpu 构建说明](../Sources/elish-gpu/README.md)。
 
 ```powershell
 # 只编译 ARM64 elish_d3d11umd.dll；不编译 KMD，不签名/生成 INF/CAT，不重建 Turnip/x64/x86
-.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents DXVK -OnlyDxvkDll elish_d3d11umd.dll
+.\Install\build-all.ps1 -Only elish-gpu -BuildMesa -MesaComponents DXVK -OnlyDxvkDll elish_d3d11umd.dll
 
 # 只安装此 ARM64 UMD 到 %SystemRoot%\System32；不触碰 KMD、INF、CAT、Turnip 或其他架构 DLL
 .\Install\install-all.ps1 -OnlyD3D11Umd
@@ -38,26 +42,28 @@ cd D:\windows_oem_xiaomi_elish\Install
 | 脚本 | 工具查找方式 | 需要按本机环境检查/修改的位置 |
 |---|---|---|
 | `Install\build-all.ps1` | `Inf2Cat`、`MakeCat` 从 `C:\Program Files (x86)\Windows Kits\10\bin\*` 自动查找；`MSBuild`、`signtool` 通过 `PATH` 查找；测试签名证书从证书存储按 `-CertName` 查找。 | 若工具不在标准 Windows Kits 目录，修改脚本顶部的工具搜索目录；若 `MSBuild` 或 `signtool` 不在 `PATH`，先加入对应目录。当前工作机的证书名为默认 `WDKTestCert Administrator`。 |
-| `Sources\elish-rgpu\build.ps1` | 直接调用 MSVC ARM64 编译器、ARM64 汇编器、链接器与 WDK 库。 | 参数默认值：`-WdkRoot`、`-WdkVersion`、`-VsMsvcRoot`；`-PackageDirectory` 指定最终包目录。`build-all.ps1` 会把 `Platform\Drivers\16_elish-rgpu` 传给它；改过 WDK/VS 安装位置时，调整该脚本默认值。 |
-| `Sources\elish-rgpu\build-mesa.ps1` | 纯 Windows PowerShell 构建，不调用 WSL/Ubuntu/Linux VM。默认 `-Components All` 同时构建 Turnip + DXVK；也可用 `-Components Turnip` 或 `-Components DXVK` 单独构建。Turnip 使用 Windows Python + Meson/Ninja + Windows 版 llvm-mingw；DXVK Makefile 使用 MSYS2 的原生 Windows `make.exe`/`sh.exe`，并递归初始化 DXVK Git submodule。仅 Turnip 首次缺少源码时调用 `C:\Windows\System32\tar.exe` 解压 Mesa 26.2.7；源码内 `.elish-source-patchset-v1` 标记控制一次性补丁，不会每次重新解压。只有 Turnip 构建会覆盖 `mesa\umd-mesa-26.2.7` overlay。 | 参数：`-Components All|Turnip|DXVK`、`-LlvmBin`、`-GlslangExe`、`-Msys2Root`、`-WdkIncludeRoot`、`-PythonExe`、`-Jobs`、`-MesaArchiveUrl`、`-OutputDirectory`；`-Force` 清理本次选择组件的源码/构建目录；`-ForceMesaSource` 只重置 Mesa/Turnip 源码和构建缓存，不删除 DXVK clone。`-RunHostTests` 可选运行主机 ABI 测试。常规构建不执行一次性前缀/参考调优扫描。 |
+| `Sources\elish-gpu\build.ps1` | 使用 Windows llvm-mingw 的 `clang.exe`（`aarch64-pc-windows-msvc` target）编译 ARM64 KMD，优先使用 `lld-link.exe`，找不到时回退 Visual Studio ARM64 `link.exe`；链接本机 WDK kernel libraries。 | 参数：`-WdkRoot`、`-WdkVersion`、`-VsMsvcRoot`、`-LlvmBin`、`-PackageDirectory`。`build-all.ps1` 把 `Platform\Drivers\16_elish-gpu` 作为包目录，并传递 `-LlvmBin`。`build.ps1` 每次会清理 `out\kmd\obj-arm64`，避免旧对象混入。 |
+| `Sources\elish-gpu\build-mesa.ps1` | 纯 Windows PowerShell 构建，不调用 WSL/Ubuntu/Linux VM。默认 `-Components All` 同时构建 Turnip + DXVK；也可用 `-Components Turnip` 或 `-Components DXVK` 单独构建。Turnip 使用 Windows Python + Meson/Ninja + Windows 版 llvm-mingw；DXVK Makefile 使用 MSYS2 的原生 Windows `make.exe`/`sh.exe`，并递归初始化 DXVK Git submodule。仅 Turnip 首次缺少 `out\mesa-source` 中的源码时调用 `C:\Windows\System32\tar.exe` 解压固定 commit 的 Mesa 27 `.tar.gz`；下载归档先校验 SHA256。Turnip 构建将 `mesa-overlay` 复制到上游源码树并执行 Elish Mesa27/3-gap patcher；DXVK 使用的 Triton、版本生成脚本和 WinDDK 兼容头位于 `dxvk-overlay`。所有第三方上游源码、build tree、object、工具、交叉文件、下载归档和 WDK 头暂存均位于 `Sources\elish-gpu\out`；项目 overlay/补丁源码位于 `Sources\elish-gpu` 根目录，不写进驱动源码子目录。 | 参数：`-Components All|Turnip|DXVK`、`-LlvmBin`、`-GlslangExe`、`-Msys2Root`、`-WdkIncludeRoot`、`-PythonExe`、`-Jobs`、`-MesaArchiveUrl`、`-OutputDirectory`；`-Force` 清理本次选择的 DXVK clone/构建缓存或 Turnip 构建缓存；`-ForceMesaSource` 只重置 Mesa/Turnip 上游源码和 Turnip 构建缓存，不删除 DXVK clone；`-CleanMesaBuild` 只清理所选组件 build tree，默认增量编译并保留缓存。GPU 构建不运行独立测试套件。 |
 
 `build-all.ps1` 将新构建或重新签名的 INF 统一标记为北京时间。DriverVer 版本仍遵循 WDK 的四段格式与每段小于 65535 的限制：例如北京时间 `2026-12-16 13:59:15` 写为 `12/16/2026,26.1216.1359.15`（年、月日、时分、秒）。三段形式 `26.1216.135915` 会把 `135915` 放进单个版本段，超过 WDK 允许值，Inf2Cat 会拒绝。
 
 GPU 用户态和 KMD 构建均在 x64 Windows 11 上完成，不需要安装或启用 WSL、Ubuntu、Linux VM。请准备以下 Windows 依赖：
 
-1. **Visual Studio Build Tools + Windows SDK/WDK**：安装 MSVC x64 host tools、ARM64 C++ build tools、ARM64 MSVC linker/assembler、Windows 11 SDK 和与项目匹配的 WDK。确认 `C:\Program Files (x86)\Windows Kits\10\Include\<版本>\um/shared/km` 完整，并可找到 `d3dkmthk.h`、`d3dkmdt.h`、`d3dukmdt.h`；`build-all.ps1` 还需 `Inf2Cat.exe`、`InfVerif.exe`、`MakeCat.exe`、`signtool.exe`，以及 `msbuild.exe` 在 PATH 中。
+1. **Windows 11 SDK/WDK + Visual Studio Build Tools（用于链接回退、INF 与签名工具）**：安装与项目匹配的 Windows 11 SDK/WDK，确认 `C:\Program Files (x86)\Windows Kits\10\Include\<版本>\um/shared/km` 完整，并可找到 `ntddk.h`、`d3dkmthk.h`、`d3dkmdt.h`、`d3dukmdt.h`。KMD 主要由 llvm-mingw clang 编译；若未提供 `lld-link.exe`，才需要 Visual Studio ARM64 `link.exe`。`build-all.ps1` 还需 `Inf2Cat.exe`、`InfVerif.exe`、`MakeCat.exe`、`signtool.exe` 和 `msbuild.exe`。
 2. **Python 3.11+ x64（python.org）**：安装后执行 `py -3 -m pip install --upgrade meson ninja mako pyyaml packaging ply`。建议勾选 Python 安装器的 PATH 选项；未加入 PATH 时脚本会尝试通过 `py.exe -3` 定位解释器，也可传 `-PythonExe` 完整路径。脚本会自动加入全局和用户级 `Scripts` 路径。
 3. **Git for Windows**：安装并确保 `git.exe` 在 PATH 中。首次 DXVK 构建需访问 `anonymix007/dxvk` 的 `umd` 分支及其递归 Git submodule（`subprojects/dxbc-spirv`、Vulkan-Headers、SPIRV-Headers、DirectX headers、`libdisplay-info`）。脚本会自动递归初始化，不要手动使用普通的非 recursive clone。
 4. **llvm-mingw Windows x86_64 主机发行包**：解压到例如 `D:\Tools\llvm-mingw`。`bin` 必须具有 `aarch64-w64-mingw32`、`x86_64-w64-mingw32`、`i686-w64-mingw32` 三套 clang/clang++/windres，以及 `llvm-ar.exe`、`llvm-strip.exe`。请下载 Windows x86_64 host 包，不要使用 Linux/Ubuntu 版压缩包。
 5. **Windows glslang 命令行工具**：推荐通过 LunarG Vulkan SDK 安装，也可使用独立 Windows glslang binary。默认沿用原项目位置 `D:\Tools\glslang\bin\glslang.exe`（也可直接指定 Vulkan SDK 的 `glslangValidator.exe`），也可传 `-GlslangExe` 或设置 `ELISH_GLSLANG_EXE`。
 6. **MSYS2（Windows 原生程序）**：DXVK-only 需要 `make.exe`、`sh.exe`、`head.exe`、`cp.exe`、`mkdir.exe`、`rm.exe`、`cygpath.exe`（由 `make`、`bash`、`coreutils` 包提供）；Turnip 另需要 `awk.exe`（由 `gawk` 提供）和 `sed.exe`。建议一次安装全部构建组件：`pacman -S --needed make bash coreutils sed gawk`。安装到 `C:\msys64`，打开 MSYS2 MSYS 终端执行 `pacman -Syu`，重开终端后安装上述包。构建脚本只调用 `C:\msys64\usr\bin` 下的 Windows `.exe`；MSYS2 不启动 Linux 内核，不是 WSL，也不需要 Ubuntu。
-DXVK 子模块故障说明：`dxbc_signature.h` 位于 `subprojects/dxbc-spirv` Git submodule 内，不包含在普通浅克隆的主仓库工作树中。脚本首次克隆使用 `--recurse-submodules --shallow-submodules`；检测到已有 clone 时执行 `git submodule sync --recursive` 和 `git submodule update --init --recursive --force --depth 1`，并在补丁之前检查子模块目录及补丁目标文件。若 GitHub 网络或代理阻止子模块下载，脚本会在此步骤明确报错，不会继续进入 Python patcher 并产生 `FileNotFoundError`。手动修复时，在 `Sources\elish-rgpu\mesa\dxvk-umd` 目录执行 `git submodule update --init --recursive`。
+DXVK 子模块故障说明：`dxbc_signature.h` 位于 `subprojects/dxbc-spirv` Git submodule 内，不包含在普通浅克隆的主仓库工作树中。脚本首次克隆使用 `--recurse-submodules --shallow-submodules`；检测到已有 clone 时执行 `git submodule sync --recursive` 和 `git submodule update --init --recursive --force --depth 1`，并在补丁之前检查子模块目录及补丁目标文件。若 GitHub 网络或代理阻止子模块下载，脚本会在此步骤明确报错，不会继续进入 Python patcher 并产生 `FileNotFoundError`。手动修复时，在 `Sources\elish-gpu\out\dxvk-source` 目录执行 `git submodule update --init --recursive`。
 
-7. **Windows 自带工具**：构建脚本只使用 `%SystemRoot%\System32\tar.exe`（Windows 自带 bsdtar）解压 Mesa `.tar.xz`；不会从 PATH 解析 MSYS2 GNU tar，避免 Windows 盘符被误认为远程主机。源码下载由 PowerShell `Invoke-WebRequest` 执行。
+7. **Windows 自带工具**：构建脚本只使用 `%SystemRoot%\System32\tar.exe`（Windows 自带 bsdtar）解压 Mesa `.tar.gz`；不会从 PATH 解析 MSYS2 GNU tar，避免 Windows 盘符被误认为远程主机。源码下载由 PowerShell `Invoke-WebRequest` 执行。
 
 重要：`Install\build-all.ps1` 向 `build-mesa.ps1` 转交参数时使用 PowerShell Hashtable splatting（命名参数），不能改回数组 splatting；数组 splatting 会按位置绑定，曾把 `-Components` 错绑定为 `$LlvmBin`，生成 `C:\Windows\System32\-Components`。该错误不是系统 PATH 被修改。构建日志会显示 llvm-mingw 路径来源（`-LlvmBin`、`ELISH_LLVM_MINGW_BIN` 或默认值）。也可直接在总入口显式指定：`-LlvmBin 'D:\Tools\llvm-mingw\bin'`。
 
-日常 `-BuildMesa` 默认重编三架构 Turnip/DXVK；指定 `-MesaComponents DXVK` 或 `-MesaComponents Turnip` 可只重编单个组件，也可用 `-MesaComponents DXVK,Turnip` 显式选择两者。选择性构建保留未选组件的 DLL/ICD 与构建缓存；若未选组件的包内文件缺失，会先尝试从其现有构建缓存复用；缓存也不存在时，仍先构建所选组件并留下 `GPU_PACKAGE_INCOMPLETE.txt` 并暂缓 SYS 签名/CAT 生成；随后补建缺少的组件时，脚本会自动完成 KMD 签名、CAT 生成并删除标记，安装脚本会拒绝安装带标记的部分包。构建同时保留 `mesa\mesa-26.2.7` 源码树；Turnip 构建时，`.elish-source-patchset-v1` 标记存在则跳过上游源码的一次性修改，仅覆盖 `mesa\umd-mesa-26.2.7` Elish overlay 并运行 Elish Turnip 补丁器；DXVK-only 不会触碰 Mesa 源码和 overlay。源码树缺失或不完整时才下载/解压；显式 `-ForceMesaSource` 会清除源码、构建目录和旧 overlay 清单后重新初始化。只有源码首次解压或显式重置时才调用 `%SystemRoot%\System32\tar.exe`；若此时系统自带 tar 不存在则直接报错，不会回退到 PATH 中的 MSYS2 GNU tar。已有源码树的日常增量构建完全不调用 tar。首次构建需访问 Mesa 官方归档和 GitHub。默认工具位置可通过 `build-all.ps1 -LlvmBin 'D:\Tools\llvm-mingw\bin'`，或直接调用 `build-mesa.ps1` 时使用 `-LlvmBin`、`-GlslangExe`、`-Msys2Root`、`-WdkIncludeRoot`、`-PythonExe` 覆盖。
+只有显式 `-BuildMesa` 才重建三架构 Turnip/DXVK；`-MesaComponents DXVK` 或 `Turnip` 只选定一个组件。源码与产物严格分离：Mesa/DXVK 上游源码位于 `Sources\elish-gpu\out\mesa-source` 与 `out\dxvk-source`；项目 overlay、补丁器与 D3D12 bridge 源码位于 `Sources\elish-gpu` 根目录的 `mesa-overlay`、`turnip-overlay`、`dxvk-overlay`、`d3d12-source`，vkd3d 上游 clone 与构建树位于 `out\d3d12`；构建树位于 `Sources\elish-gpu\out\turnip27-*`、`out\wgl27-*` 和 `out\dxvk-*`；最终用户态构建副本位于 `out\dxvk\{arm64,x64,x86}`；交叉文件、工具、归档、WDK 头分别位于 `out\crossfiles`、`out\host-tools`、`out\downloads`、`out\wdk-headers`；KMD 对象位于 `out\kmd\obj-arm64`。显式 `-ForceMesaSource` 会重置 Mesa 上游源码和 Turnip build tree；不应在日常构建中使用。
+
+Turnip 的固定 Mesa 27 commit 为 `3b45ed48e81f5237e66199add1d4aaa25150e270`；构建将项目内 `mesa-overlay` 复制到隔离上游源码树，再运行 `apply_elish_mesa27.py` 与 `patch_elish_wddm_3gap.py`。补丁器对复用的源码树保持幂等；Windows shader-cache 分支按预处理边界规范化。DXVK-only 不下载或修改 Mesa/FD_WDDM 源码。源码归档 SHA256 在解压前校验，首次解压只使用 `%SystemRoot%\System32\tar.exe`。
 
 ### 使用 GitHub Actions 发布驱动 ZIP（当前暂未正式发布打包，请直接下载项目压缩包）
 
@@ -176,7 +182,7 @@ dism /Unmount-Wim /MountDir:D:\PE\mount /Commit
 2. 先在原有 PE 或系统下使用 Dism++ / `dism /Apply-Image` 将 Windows 11 ARM64 `install.wim` 释放到平板 Windows 分区。
 3. 使用上面改造好的 `boot.wim` 启动平板进入 WinPE。
 
-### 3. PE 自动注入与首次开机
+## PE 自动注入与首次开机
 
 进入改造后的 WinPE 后，`startnet.cmd` 会自动拉起 `auto_elish.cmd` 并按顺序执行：
 1. 在 PE 中 `drvload` 加载 `Platform\Kona` 驱动以识别平板存储与分区；
@@ -186,3 +192,4 @@ dism /Unmount-Wim /MountDir:D:\PE\mount /Commit
 5. 在离线注册表 `RunOnce` 中注册首次登录自动执行任务，并修复 ESP 分区 UEFI BCD（开启 `testsigning on`、`nointegritychecks on`、`bootlog yes`、`bootstatuspolicy ignoreallfailures`、`recoveryenabled no`），随后自动重启。
 
 重启后，系统会通过 `unattend.xml` 自动跳过联网验证并登录内置 `Administrator` 进入桌面；随后会自动弹出命令行运行 `C:\windows_oem_xiaomi_elish\Install\install-all.ps1 -AutoRebootSeconds 30` 安装全部剩余驱动，安装完成后给出 **30 秒倒计时自动重启**（期间按任意键或 `Ctrl+C` 可取消）。
+

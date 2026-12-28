@@ -2,6 +2,8 @@
     [string]$CertName = "WDKTestCert Administrator",
     [string[]]$Only = @(),
     [switch]$BuildMesa,
+    [switch]$BuildD3D12,
+    [switch]$CleanMesaBuild,
     [ValidateSet('All', 'Turnip', 'DXVK')]
     [string[]]$MesaComponents = @('All'),
     [switch]$ForceMesaSource,
@@ -18,18 +20,23 @@ if ($ForceMesaSource -and $mesaComponentSelection -notcontains 'All' -and $mesaC
 }
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
+if ($ForceMesaSource -and -not $BuildMesa) { throw '-ForceMesaSource requires -BuildMesa.' }
+if ($CleanMesaBuild -and -not $BuildMesa) { throw '-CleanMesaBuild requires -BuildMesa.' }
+if (-not $BuildMesa -and $PSBoundParameters.ContainsKey('MesaComponents')) { throw '-MesaComponents only has an effect together with -BuildMesa.' }
+
 if ($OnlyDxvkDll -ne 'All') {
+    if ($BuildD3D12) { throw '-OnlyDxvkDll cannot be combined with -BuildD3D12.' }
     if (-not $BuildMesa) { throw '-OnlyDxvkDll requires -BuildMesa.' }
     if ($mesaComponentSelection.Count -ne 1 -or $mesaComponentSelection[0] -ne 'DXVK') {
         throw '-OnlyDxvkDll requires -MesaComponents DXVK. Turnip must remain untouched.'
     }
     if ($ForceMesaSource) { throw '-OnlyDxvkDll cannot be combined with -ForceMesaSource.' }
-    if ($Only.Count -gt 0 -and -not (@($Only | Where-Object { $_ -like '16_elish-rgpu' -or $_ -like 'elish-rgpu' }).Count -gt 0)) {
-        throw '-OnlyDxvkDll can only target 16_elish-rgpu.'
+    if ($Only.Count -gt 0 -and -not (@($Only | Where-Object { $_ -like '16_elish-gpu' -or $_ -like 'elish-gpu' }).Count -gt 0)) {
+        throw '-OnlyDxvkDll can only target 16_elish-gpu.'
     }
 
-    $gpuSource = Join-Path $RepoRoot 'Sources\elish-rgpu'
-    $gpuPackage = Join-Path $RepoRoot 'Platform\Drivers\16_elish-rgpu'
+    $gpuSource = Join-Path $RepoRoot 'Sources\elish-gpu'
+    $gpuPackage = Join-Path $RepoRoot 'Platform\Drivers\16_elish-gpu'
     $mesaBuildScript = Join-Path $gpuSource 'build-mesa.ps1'
     if (-not (Test-Path -LiteralPath $mesaBuildScript -PathType Leaf)) { throw "GPU build script not found: $mesaBuildScript" }
     New-Item -ItemType Directory -Path $gpuPackage -Force | Out-Null
@@ -203,7 +210,7 @@ $Drivers = @(
     @{ OutName = "13_elish-usb-inbox"; Name = "elish-usb-inbox"; Proj = $null;                    Sys = $null;                Infs = @("elishusb.inf", "elishhid.inf", "elishnet.inf"); UseMakeCat = $true },
     @{ OutName = "14_elish-null";      Name = "elish-null";      Proj = $null;                    Sys = $null;                Infs = @("elish-null.inf"); UseMakeCat = $false },
     @{ OutName = "15_elish-rtc";       Name = "elish-rtc";       Proj = "elish-rtc.vcxproj";      Sys = "elish-rtc.sys";      Infs = @(); UseMakeCat = $false },
-    @{ OutName = "16_elish-rgpu";      Name = "elish-rgpu";      Proj = $null;                    Sys = $null;                Infs = @(); UseMakeCat = $false; Custom = $true },
+    @{ OutName = "16_elish-gpu";      Name = "elish-gpu";      Proj = $null;                    Sys = $null;                Infs = @(); UseMakeCat = $false; Custom = $true },
     @{ OutName = "17_elish-venus";     Name = "elish-venus";     Proj = "elish-venus.vcxproj";    Sys = "elish-venus.sys";    Infs = @("elish-venus.inf"); UseMakeCat = $false }
 )
 
@@ -224,6 +231,9 @@ if ($Only -and $Only.Count -gt 0) {
     })
     Write-Host ("Filtering build (-Only): {0}" -f (($DriversToBuild | ForEach-Object { $_.OutName }) -join ", ")) -ForegroundColor Yellow
 }
+if ($BuildD3D12 -and $DriversToBuild.OutName -notcontains '16_elish-gpu') {
+    throw '-BuildD3D12 requires the 16_elish-gpu package to be selected by -Only.'
+}
 
 foreach ($d in $DriversToBuild) {
     $src = Join-Path $SourcesDir $d.Name
@@ -239,28 +249,36 @@ foreach ($d in $DriversToBuild) {
     Push-Location $src
     try {
         if ($d.Custom) {
+            $d3d12Payload = @('system32\elish_d3d12umd.dll', 'system32\elish_d3d12umd_a64.dll', 'system32\elish_d3d12umd_x64.dll')
             $gpuPayload = @(
                 'system32\elish_d3d11umd.dll', 'system32\elish_d3d11umd_x64.dll',
                 'syswow64\elish_d3d11umd_x86.dll', 'system32\vulkan_freedreno.dll',
                 'system32\vulkan_freedreno_x64.dll', 'syswow64\vulkan_freedreno_x86.dll',
                 'system32\freedreno_icd.aarch64.json', 'system32\freedreno_icd.x64.json',
-                'syswow64\freedreno_icd.x86.json'
-            )
+                'syswow64\freedreno_icd.x86.json',
+                'system32\elish_a650_ogl.dll', 'system32\elish_a650_ogl_zink.dll',
+                'syswow64\elish_a650_ogl_x86.dll', 'syswow64\elish_a650_ogl_zink_x86.dll'
+            ) + $d3d12Payload
+            $buildGpuD3D12 = $BuildD3D12 -or ($BuildMesa -and $mesaComponentSelection -contains 'All')
+            $selectedGpuComponents = @()
+            if ($BuildMesa) { $selectedGpuComponents += $mesaComponentSelection }
+            if ($buildGpuD3D12) { $selectedGpuComponents += 'D3D12' }
             $missingGpuPayload = @($gpuPayload | Where-Object { -not (Test-Path (Join-Path $dst $_)) })
             if ($BuildMesa -and $mesaComponentSelection -notcontains 'All') {
                 $selectedPayload = @()
+                if ($buildGpuD3D12) { $selectedPayload += $d3d12Payload }
                 if ($mesaComponentSelection -contains 'DXVK') {
                     $selectedPayload += @('system32\elish_d3d11umd.dll', 'system32\elish_d3d11umd_x64.dll', 'syswow64\elish_d3d11umd_x86.dll')
                 }
                 if ($mesaComponentSelection -contains 'Turnip') {
-                    $selectedPayload += @('system32\vulkan_freedreno.dll', 'system32\vulkan_freedreno_x64.dll', 'syswow64\vulkan_freedreno_x86.dll', 'system32\freedreno_icd.aarch64.json', 'system32\freedreno_icd.x64.json', 'syswow64\freedreno_icd.x86.json')
+                    $selectedPayload += @('system32\vulkan_freedreno.dll', 'system32\vulkan_freedreno_x64.dll', 'syswow64\vulkan_freedreno_x86.dll', 'system32\freedreno_icd.aarch64.json', 'system32\freedreno_icd.x64.json', 'syswow64\freedreno_icd.x86.json', 'system32\elish_a650_ogl.dll', 'system32\elish_a650_ogl_zink.dll', 'syswow64\elish_a650_ogl_x86.dll', 'syswow64\elish_a650_ogl_zink_x86.dll')
                 }
                 $missingUnselected = @($missingGpuPayload | Where-Object { $_ -notin $selectedPayload })
                 if ($missingUnselected.Count -gt 0) {
                     Write-Warning ("Selective Mesa build requested ({0}); the unselected component is not present yet: {1}. The selected component will still be built; cached outputs for the other component will be reused when available. KMD package signing/CAT generation will be deferred only if the complete payload is still missing afterward." -f ($mesaComponentSelection -join ', '), ($missingUnselected -join ', '))
                 }
             }
-            if ($BuildMesa -or $ForceMesaSource -or $missingGpuPayload.Count -gt 0) {
+            if ($BuildMesa) {
                 Write-Host ("Building GPU user-mode component(s): {0}..." -f ($mesaComponentSelection -join ', ')) -ForegroundColor Cyan
                 # IMPORTANT: use a hashtable for PowerShell script-to-script named-parameter
                 # forwarding. Array splatting here is positional and can bind the literal
@@ -271,12 +289,22 @@ foreach ($d in $DriversToBuild) {
                     Components = [string[]]$mesaComponentSelection
                 }
                 if ($ForceMesaSource) { $mesaBuildParams['ForceMesaSource'] = $true }
-                if ($BuildMesa) { $mesaBuildParams['CleanBuildDirectories'] = $true }
+                if ($CleanMesaBuild) { $mesaBuildParams['CleanBuildDirectories'] = $true }
                 if (-not [string]::IsNullOrWhiteSpace($LlvmBin)) { $mesaBuildParams['LlvmBin'] = $LlvmBin }
                 $mesaBuildScript = Join-Path $src 'build-mesa.ps1'
                 & $mesaBuildScript @mesaBuildParams
                 if (-not $?) { throw "Elish DXVK/Turnip UMD build failed" }
             }
+            if ($buildGpuD3D12) {
+                Write-Host 'Building the Elish D3D12 UMD and ARM64X forwarder...' -ForegroundColor Cyan
+                $d3d12BuildParams = @{ OutputDirectory = $dst }
+                if (-not [string]::IsNullOrWhiteSpace($LlvmBin)) { $d3d12BuildParams['LlvmBin'] = $LlvmBin }
+                & (Join-Path $src 'd3d12-source\build.ps1') @d3d12BuildParams
+                if (-not $?) { throw 'Elish D3D12 UMD build failed' }
+            }
+
+            # Firmware is installed from Platform\Extensions\Firmware, never carried in the INF/DriverStore package.
+            foreach ($firmwareName in @('a650_gmu.bin','a650_sqe.fw','a650_zap.elf')) { Remove-Item -LiteralPath (Join-Path $dst $firmwareName) -Force -ErrorAction SilentlyContinue }
 
             # Build metadata is local developer output, never part of the DriverStore package.
             $buildInfoLocal = Join-Path $src 'out\build-info\GPU_BUILD_INFO.txt'
@@ -317,69 +345,71 @@ foreach ($d in $DriversToBuild) {
                 }
             }
 
-            & (Join-Path $src "build.ps1") -Out (Join-Path $src "out") -PackageDirectory $dst
-            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "elish-rgpu KMD build failed" }
-            if (-not (Test-Path (Join-Path $dst "elishrgpu.sys"))) { throw "elishrgpu.sys missing from package" }
-            foreach ($firmware in @('a650_gmu.bin', 'a650_sqe.fw', 'a650_zap.elf')) {
-                if (-not (Test-Path (Join-Path $dst $firmware))) { throw "Required Elish Adreno 650 firmware missing from $dst : $firmware" }
+            $kmdBuildParams = @{
+                Out = (Join-Path $src 'out')
+                PackageDirectory = $dst
             }
-
-            # A component-only first build may intentionally leave the other component absent.
+            if (-not [string]::IsNullOrWhiteSpace($LlvmBin)) { $kmdBuildParams['LlvmBin'] = $LlvmBin }
+            & (Join-Path $src "build.ps1") @kmdBuildParams
+            if (-not $?) { throw "elish-gpu KMD build failed" }
+            if (-not (Test-Path (Join-Path $dst "elishgpu.sys"))) { throw "elishgpu.sys missing from package" }
+# A component-only first build may intentionally leave the other component absent.
             # Keep the selected component and KMD build outputs, but never sign or catalog an
             # incomplete package. A later complementary component build will finalize it.
-            $missingGpuPayloadAfterBuild = @($gpuPayload | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dst $_) -PathType Leaf) })
+            $missingGpuPayloadAfterBuild = @($gpuPayload | Where-Object {
+                $payloadPath = Join-Path $dst $_
+                -not (Test-Path -LiteralPath $payloadPath -PathType Leaf) -or (Get-Item -LiteralPath $payloadPath).Length -le 0
+            })
             if ($missingGpuPayloadAfterBuild.Count -gt 0) {
-                if ($BuildMesa -and $mesaComponentSelection -notcontains 'All' -and $mesaComponentSelection.Count -lt 2) {
-                    $rgpuInfPartial = Join-Path $dst 'elishrgpu.inf'
-                    Set-InfDriverVer -Path $rgpuInfPartial
+                if (-not ($buildGpuD3D12 -and $BuildMesa -and ($mesaComponentSelection -contains 'All' -or $mesaComponentSelection.Count -eq 2))) {
+                    $gpuInfPartial = Join-Path $dst 'elishgpu.inf'
+                    Set-InfDriverVer -Path $gpuInfPartial
                     # Invalidate any stale catalog before further validation; keep the marker
                     # even when InfVerif fails so the installer cannot treat this as complete.
                     Get-ChildItem -LiteralPath $dst -Filter '*.cat' -File -ErrorAction SilentlyContinue | Remove-Item -Force
                     $incompleteMarker = Join-Path $dst 'GPU_PACKAGE_INCOMPLETE.txt'
                     $markerLines = @(
-                        'This is an intentionally partial Elish GPU component build.',
-                        "Selected components: $($mesaComponentSelection -join ', ')",
+                        'This is an intentionally partial Elish GPU package. Build the missing components before installing.',
+                        "Selected components: $(if ($selectedGpuComponents.Count) { $selectedGpuComponents -join ', ' } else { 'none (KMD-only build)' })",
                         'Missing required payload:'
                     )
                     $markerLines += $missingGpuPayloadAfterBuild
                     [IO.File]::WriteAllLines($incompleteMarker, [string[]]$markerLines, [Text.UTF8Encoding]::new($false))
-                    & $InfVerif /v $rgpuInfPartial
-                    if ($LASTEXITCODE -ne 0) { throw "InfVerif failed for partial elish-rgpu build: $rgpuInfPartial" }
+                    & $InfVerif /v $gpuInfPartial
+                    if ($LASTEXITCODE -ne 0) { throw "InfVerif failed for partial elish-gpu build: $gpuInfPartial" }
                     $partialGpuBuilds += [pscustomobject]@{
                         Package = $dst
-                        Components = ($mesaComponentSelection -join ', ')
+                        Components = ($selectedGpuComponents -join ', ')
                         Missing = $missingGpuPayloadAfterBuild
                     }
                     $remainingComponents = @()
                     if ($missingGpuPayloadAfterBuild | Where-Object { $_ -like '*elish_d3d11umd*' }) { $remainingComponents += 'DXVK' }
-                    if ($missingGpuPayloadAfterBuild | Where-Object { $_ -like '*vulkan_freedreno*' -or $_ -like '*freedreno_icd*' }) { $remainingComponents += 'Turnip' }
-                    if ($remainingComponents.Count -eq 0) { $remainingComponents = @('All') }
-                    $remainingComponentArg = if ($remainingComponents -contains 'All') { 'All' } else { $remainingComponents -join ',' }
+                    if ($missingGpuPayloadAfterBuild | Where-Object { $_ -like '*vulkan_freedreno*' -or $_ -like '*freedreno_icd*' -or $_ -like '*elish_a650_ogl*' }) { $remainingComponents += 'Turnip' }
+                    $remainingArgs = @()
+                    if ($remainingComponents.Count) { $remainingArgs += @('-BuildMesa', '-MesaComponents', ($remainingComponents -join ',')) }
+                    if ($missingGpuPayloadAfterBuild | Where-Object { $_ -like '*elish_d3d12umd*' }) { $remainingArgs += '-BuildD3D12' }
                     Write-Warning "GPU component build completed, but the package is intentionally incomplete. KMD was compiled; SYS signing and CAT generation were deferred. Do not install this package yet."
                     Write-Host "Missing payload: $($missingGpuPayloadAfterBuild -join ', ')" -ForegroundColor Yellow
                     Write-Host "Partial output -> $dst" -ForegroundColor Yellow
-                    Write-Host ("Build the remaining component(s): .\Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa -MesaComponents {0}" -f $remainingComponentArg) -ForegroundColor Yellow
+                    Write-Host ("Build the remaining component(s): .\Install\build-all.ps1 -Only 16_elish-gpu {0}" -f ($remainingArgs -join ' ')) -ForegroundColor Yellow
                     continue
                 }
-                throw "GPU payload missing from package after build: $($missingGpuPayloadAfterBuild -join ', ')"
+                throw "Required GPU payload missing from package after build: $($missingGpuPayloadAfterBuild -join ', ')"
             }
             Remove-Item -LiteralPath (Join-Path $dst 'GPU_PACKAGE_INCOMPLETE.txt') -Force -ErrorAction SilentlyContinue
             # Remove the old CAT before changing/signing SYS so a signing failure cannot
             # leave a stale catalog that appears to match the newly linked KMD.
-            Remove-Item -LiteralPath (Join-Path $dst 'elishrgpu.cat') -Force -ErrorAction SilentlyContinue
-            signtool sign /fd SHA256 /sha1 $SignSha1 (Join-Path $dst "elishrgpu.sys")
-            if ($LASTEXITCODE -ne 0) { throw "signtool failed for elishrgpu.sys" }
-            $rgpuInf = Join-Path $dst "elishrgpu.inf"
-            Set-InfDriverVer -Path $rgpuInf
-            & $InfVerif /v $rgpuInf
-            if ($LASTEXITCODE -ne 0) { throw "InfVerif failed for elish-rgpu; package was not cataloged or signed" }
-            Remove-Item (Join-Path $dst 'elishrgpu.cat') -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $dst 'elishgpu.cat') -Force -ErrorAction SilentlyContinue
+            signtool sign /fd SHA256 /sha1 $SignSha1 (Join-Path $dst "elishgpu.sys")
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for elishgpu.sys" }
+            $gpuInf = Join-Path $dst "elishgpu.inf"
+            Set-InfDriverVer -Path $gpuInf
+            & $InfVerif /v $gpuInf
+            if ($LASTEXITCODE -ne 0) { throw "InfVerif failed for elish-gpu; package was not cataloged or signed" }
+            Remove-Item (Join-Path $dst 'elishgpu.cat') -Force -ErrorAction SilentlyContinue
             & $Inf2Cat /os:Server10_arm64 /driver:$dst
-            if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed for elish-rgpu" }
+            if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed for elish-gpu" }
             Get-ChildItem $dst -Filter "*.cat" | ForEach-Object { signtool sign /fd SHA256 /sha1 $SignSha1 $_.FullName; if ($LASTEXITCODE -ne 0) { throw "CAT signing failed" } }
-            foreach ($legacyOutput in @((Join-Path $src 'out\package-r'), (Join-Path $src 'out\mesa-package'))) {
-                if (Test-Path $legacyOutput) { Remove-Item $legacyOutput -Recurse -Force }
-            }
             continue
         }
         if ($d.Proj) {
@@ -621,8 +651,8 @@ if ($partialGpuBuilds.Count -gt 0) {
     foreach ($partial in $partialGpuBuilds) {
         Write-Warning ("Partial package: {0}`nSelected: {1}`nMissing: {2}" -f $partial.Package, $partial.Components, ($partial.Missing -join ', '))
     }
-    Write-Host 'Build the missing GPU component(s) with -BuildMesa -MesaComponents <Turnip|DXVK|All>. The final complementary build will sign the KMD, generate the CAT, and remove GPU_PACKAGE_INCOMPLETE.txt.' -ForegroundColor Yellow
+    Write-Host 'Build the missing GPU components with -BuildMesa -MesaComponents <Turnip|DXVK|All> and/or -BuildD3D12. Once complete, the build signs the KMD, generates the CAT, and removes GPU_PACKAGE_INCOMPLETE.txt.' -ForegroundColor Yellow
 } else {
     Write-Host "
-Platform\Kona 16 个驱动包、源码驱动、01_elish-pep、16_elish-rgpu 与 03_WLAN_QCA6390 均已处理，输出位于 Platform\Drivers\!" -ForegroundColor Green
+Platform\Kona 16 个驱动包、源码驱动、01_elish-pep、16_elish-gpu 与 03_WLAN_QCA6390 均已处理，输出位于 Platform\Drivers\!" -ForegroundColor Green
 }

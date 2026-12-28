@@ -95,4 +95,5 @@
 ## 相关
 
 - 硬件资料：`Mu-Silicium/Resources/DTBs/elish.dtb`、`Mu-Silicium/Resources/BOOT.XF.3.2-00304-SM8250-2`
-- SMC 调用：`elish_smc.asm`（与 `Sources/elish-rgpu/smc.asm` 同源，导出 `ElishSmc`）
+- SMC 调用：`elish_smc.asm`（与 `Sources/elish-gpu/smc.asm` 同源，导出 `ElishSmc`）
+

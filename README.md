@@ -49,8 +49,8 @@ windows_oem_xiaomi_elish/
 | **USB 外设与网络共享** | ✅ 已适配 | `13_elish-usb-inbox` | 收件箱 INF 绑定 Hub / U 盘 / USB HID / Android RNDIS & NCM |
 | **设备管理器无感叹号** | ✅ 已适配 | `14_elish-null` | 空驱动匹配 45 个未使用的平台占位 ACPI ID |
 | **PM8150 硬件 RTC 校时** | ✅ 已适配 | `15_elish-rtc` | 内核态读取 `PM8150` 硬件秒计数器并在开机时自动校准 UTC 时间，支持自动学习偏移量（零脚本） |
-| **Adreno 650 WDDM 渲染驱动** | 🔧 调试中 | `16_elish-rgpu` + DXVK D3D11 / Turnip | WDDM KMD、MSM Escape/BO/Syncobj、DXVK D3D11 UMD 与 Turnip Vulkan ICD；安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（DWM存在重启现象）。 |
-| **Adreno 650 视频硬解驱动** | 🔧 调试中 | `17_elish-venus` | 目前仍处于调试阶段，具体参阅elish-venus源码目录说明文档 |
+| **Adreno 650 WDDM 渲染驱动** | ✅ 实机验证并持续优化 | `16_elish-gpu`（KMD + DXVK D3D11/D3D12 + Turnip Vulkan + Zink OpenGL 4.6 WGL） | 启用 SM8250 EPSS CPU DVFS 与 GPU 滚动 boost；Edge GPU 光栅化 DisplayTest 实测 118.4 fps。 |
+| **Adreno 650 视频硬解驱动** | ✅ 实机验证并持续优化 | `17_elish-venus` | 支持2K视频硬解(暂不支持4K硬解) |
 
 
 ---
@@ -59,15 +59,15 @@ windows_oem_xiaomi_elish/
 
 | 硬件模块 | 当前状态 | 技术难点与阻塞原因 |
 |---|---|---|
-| **Adreno 650 WDDM 显示输出 (`16_elish-rgpu`)** | 🔧 调试中 | 安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（DWM存在现象）。 |
+| **睡眠** | 🔧 调试中 | 当前长睡眠暂不支持，会触发硬件复位自动重启 |
 | **侧边指纹 (`Goodix GF3626`)** | ⏸ 暂缓 | 指纹 SPI 位于 TrustZone，依赖 `QSEECom` SMC 调用与闭源 `gfenu` TA，且需实现 Windows Hello (WBDI/WBF) 适配器；错误的 SMC/TLMM 操作会触发系统硬重启。 |
-| **前后摄像头** | ❌ 未适配 | Windows ARM64 缺少 SM8250 CamSS / ISP / 图像传感器内核驱动框架。 |
+| **前后摄像头** | ⏸ 暂缓 | Windows ARM64 缺少 SM8250 CamSS / ISP / 图像传感器内核驱动框架。 |
 
 ---
 
 ## 已知问题与注意事项
 
-各模块在日常使用中的已知限制、固件依赖与避坑说明（包括 `SimpleFB` 自动息屏黑屏规避、电源键锁屏用法、音频/传感器初始化时序、Wi-Fi MAC 固定、OTG/GPS/GPU 开关及测试签名时间校验等），请统一查阅：
+各模块在日常使用中的已知限制、固件依赖与避坑说明（包括首次安装注意事项、音频/传感器初始化时序、Wi-Fi MAC 固定、OTG/GPS/GPU 开关及GPU频率限制等），请统一查阅：
 
 - [驱动已知问题与使用注意事项](Platform/Drivers/README.md#已知问题与使用注意事项)
 
@@ -76,10 +76,9 @@ windows_oem_xiaomi_elish/
 ## 版权与致谢
 
 - [scx110a/xiaomi-elish-driver-pack](https://github.com/scx110a/xiaomi-elish-driver-pack) 提供部分驱动适配思路
-- [nishant713/woa-pipa-v2](https://github.com/nishant713/woa-pipa-v2) 提供PEP驱动上游源码
-- [sjkxciuciu/WOA-AT-ELISH](https://github.com/sjkxciuciu/WOA-AT-ELISH) GPU实现思路
-- [hhdy/matepad11-dby-w09-woa-drivers](https://github.com/hhdy/matepad11-dby-w09-woa-drivers) GPU实现思路
-- [Project-Aloha](https://github.com/Project-Aloha) 高通驱动等
+- [nishant713/woa-pipa-v2](https://github.com/nishant713/woa-pipa-v2) 提供PEP驱动上游源码、GPU实现思路
+- [sjkxciuciu/WOA-AT-ELISH](https://github.com/sjkxciuciu/WOA-AT-ELISH) 早期GPU实现思路
+- [Project-Aloha](https://github.com/Project-Aloha) 提供高通通用驱动等
 
 - 本仓库自研 WDK 驱动源码遵循对应开源协议发布；
 - `Platform\Extensions\Firmware\`、`Platform\Drivers\03_WLAN_QCA6390\` 与 `Platform\Kona\` 中的原厂固件与预编译驱动版权均归 **Qualcomm Technologies, Inc.**、**Cirrus Logic, Inc.**、**Novatek Microelectronics Corp.** 与 **Xiaomi Corporation** 等各自上游厂商所有。

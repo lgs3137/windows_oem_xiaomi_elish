@@ -43,6 +43,17 @@ BOOLEAN HfiReadQueue(ULONG qIdx, UCHAR *outBuf, ULONG maxBytes, ULONG *outBytes)
 VOID    HfiDumpSfr(VOID);
 VOID    VenusAckIrq(VOID);
 
+/* SMMU stage-1 translation (venus_smmu.c + gpu_smmu.c) */
+BOOLEAN  VenusSmmuIsReady(VOID);
+BOOLEAN  VenusSmmuActivate(volatile UCHAR *mmio, ULONG64 IdPa0, ULONG IdSize0,
+                           ULONG64 IdPa1, ULONG IdSize1);
+PMDL     VenusSmmuAllocPages(ULONG size, BOOLEAN cached, ULONG64 *iovaOut);
+VOID     VenusSmmuFreePages(PMDL mdl, ULONG64 iova, ULONG size);
+NTSTATUS VenusSmmuMapMdl(PMDL mdl, ULONG size, ULONG64 *iovaOut);
+VOID     VenusSmmuUnmapRange(ULONG64 iova, ULONG size);
+VOID     VenusSmmuTeardown(VOID);
+VOID     VenusSmmuReportFaults(VOID);
+
 /* Decoder session engine in venus_dec.c */
 VOID     VenusDecInit(VOID);
 VOID     VenusDecCleanupAll(VOID);

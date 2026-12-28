@@ -1,0 +1,73 @@
+; Elish Adreno 650 WDDM 2.7 KMD; UMI common A650 architecture + Pipa A650 platform integration.
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGuid={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%Mfg%
+DriverVer=12/28/2026,26.1228.1138.41
+CatalogFile=elishgpu.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=13
+ElishKmd.Files=13
+
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+elishgpu.sys=1
+
+[Manufacturer]
+%Mfg%=ElishModels,NTarm64.10.0...16299
+[ElishModels.NTarm64.10.0...16299]
+%DeviceName%=Elish_Install,ROOT\ELISHGPU
+
+[Elish_Install]
+FeatureScore=F8
+CopyFiles=ElishKmd.Files
+AddReg=Elish_AddReg
+[ElishKmd.Files]
+elishgpu.sys
+[Elish_AddReg]
+; Remove stale legacy UMD MultiSZ entries left by previous Adreno 650 builds.
+HKR,,UserModeDriverName,0x00000004
+HKR,,UserModeDriverNameX64,0x00000004
+HKR,,UserModeDriverNameWow,0x00000004
+HKR,,InstalledDisplayDrivers,0x00000004
+HKR,,InstalledDisplayDriversWow,0x00000004
+HKR,,UserModeDriverNameD3D12,0x00000004
+HKR,,UserModeDriverNameD3D12Wow,0x00000004
+; Elish Zink / Turnip OpenGL 4.6 WGL ICD. The installer copies the DLLs to System32/SysWOW64.
+HKR,,OpenGLDriverName,%REG_SZ%,"elish_a650_ogl.dll"
+HKR,,OpenGLDriverNameWoW,%REG_SZ%,"elish_a650_ogl_x86.dll"
+HKR,,OpenGLFlags,%REG_DWORD%,3
+HKR,,OpenGLFlagsWoW,%REG_DWORD%,3
+HKR,,OpenGLVersion,%REG_DWORD%,0x00001000
+HKR,,OpenGLVersionWoW,%REG_DWORD%,0x00001000
+HKR,,HardwareInformation.AdapterString,%REG_SZ%,"Qualcomm Adreno 650 (Elish WDDM 2.7)"
+HKR,,HardwareInformation.ChipType,%REG_SZ%,"Adreno 650 / SM8250"
+; D3D9 unsupported, D3D10 and D3D11 use the same OpenAdapter10_2 entry point.
+HKR,,UserModeDriverName,%REG_MULTI_SZ%,"<>","elish_d3d11umd.dll","elish_d3d11umd.dll","elish_d3d12umd.dll"
+HKR,,UserModeDriverNameX64,%REG_MULTI_SZ%,"<>","elish_d3d11umd_x64.dll","elish_d3d11umd_x64.dll"
+HKR,,UserModeDriverNameWow,%REG_MULTI_SZ%,"<>","elish_d3d11umd_x86.dll","elish_d3d11umd_x86.dll"
+HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,"elish_d3d11umd","elish_d3d12umd"
+HKR,,UserModeDriverNameD3D12,%REG_SZ%,"elish_d3d12umd.dll"
+HKR,,SoftGPUAdapter,%REG_DWORD%,1
+
+[Elish_Install.Services]
+AddService=elishgpu,0x00000002,Elish_Service
+[Elish_Service]
+DisplayName=%DeviceName%
+ServiceType=1
+StartType=3
+ErrorControl=0
+LoadOrderGroup=Video
+ServiceBinary=%13%\elishgpu.sys
+
+[Strings]
+Mfg="Xiaomi / Elish Project"
+Disk="Elish Adreno 650 WDDM Driver"
+DeviceName="Qualcomm Adreno 650 (Xiaomi Pad 5 Pro)"
+REG_SZ=0x00000000
+REG_DWORD=0x00010001
+REG_MULTI_SZ=0x00010000

@@ -64,7 +64,7 @@
 #define IRIS_DECODE_STATUS_NEED_MORE_INPUT  1
 #define IRIS_DECODE_STATUS_NEED_BUFS        2         /* Initial SC or DRC requires caller to attach GPU output buffers */
 
-#define IRIS_ZC_MAX_BUFS                    16U
+#define IRIS_ZC_MAX_BUFS                    24U
 
 /* Flags for IRIS_ENC_SUBMIT_REQ */
 #define IRIS_ENC_FLAG_FORCE_KEYFRAME    (1U << 0)
@@ -138,12 +138,12 @@ typedef struct _WIN_IRIS_DECODE_RESP {
     uint32_t irq_count;
 } WIN_IRIS_DECODE_RESP;
 
-/* ---- Zero-Copy GPU DMA-BUF Output Ring IOCTLs (Adreno740 GEM BO <-> Iris SMMU) ---- */
+/* ---- Zero-Copy GPU DMA-BUF Output Ring IOCTLs (Elish A650 GEM BO <-> Iris SMMU) ---- */
 
 typedef struct _WIN_IRIS_ATTACH_BUFS_REQ {
     uint32_t session_handle;
     uint32_t buf_count;                     /* 2..IRIS_ZC_MAX_BUFS */
-    uint32_t gem_handles[IRIS_ZC_MAX_BUFS]; /* Adreno740 GEM BO handles owned by caller process */
+    uint32_t gem_handles[IRIS_ZC_MAX_BUFS]; /* Elish A650 GEM BO handles owned by caller process */
     uint32_t buf_sizes[IRIS_ZC_MAX_BUFS];   /* Byte sizes (>= required output_size, 4KB-aligned) */
 } WIN_IRIS_ATTACH_BUFS_REQ;
 

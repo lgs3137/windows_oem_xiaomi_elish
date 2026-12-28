@@ -9,7 +9,7 @@
 | `elish-batt.ps1` | 切换 PM8150B 充电功率档位并查看实时电压/电流/功率/温度（`off`/`15w`/`18w`/`status`） | `powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-batt.ps1" status` |
 | `elish-ab-slot.ps1` | 查看 UFS `boot_a`/`boot_b` 状态并标记 `successful_boot=1`，防止连续重启后回退 `boot_a` 或进 `fastboot` | `powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-ab-slot.ps1" -MarkSuccessful` |
 
-| `elish-gpu.ps1` | 查看 `16_elish-rgpu` / `ROOT\ELISHGPU`、BasicDisplay 启动模式及 Display/Monitor PnP 列表；切换实验性显示/日志开关（`status`/`display-on`/`display-off`/`debug-on`/`debug-off`） | `powershell -ExecutionPolicy Bypass -File "C:\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-gpu.ps1" status` |
+| `elish-gpu.ps1` | 查看 `16_elish-gpu` / `ROOT\ELISHGPU`、BasicDisplay 启动模式及 Display/Monitor PnP 列表；切换实验性显示/日志开关（`status`/`display-on`/`display-off`/`debug-on`/`debug-off`） | `powershell -ExecutionPolicy Bypass -File "C:\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-gpu.ps1" status` |
 | `Collect-ElishGpuDiag.ps1` | 一次性只读采集 ROOT KMD PDO、ACPI GPU/SMMU PnP/WMI 资源关联、系统 RAM 边界、驱动状态、KMD/GMU/UMD 日志和 SetupAPI 记录；自动输出 ZIP | `powershell -ExecutionPolicy Bypass -File .\Collect-ElishGpuDiag.ps1` |
 
 ## `elish-ab-slot.ps1` 使用说明
@@ -22,3 +22,17 @@
   powershell -ExecutionPolicy Bypass -File .\elish-ab-slot.ps1 -MarkSuccessful
   ```
 - 如需手动指定槽位，可追加 `-Slot a` 或 `-Slot b`。脚本会先校验主/备 GPT Header 与分区表 CRC32，仅更新 `boot_a`/`boot_b` 的 `successful_boot`（Bit 54）并同步重算主/备 GPT CRC32。
+
+## elish-gpu 显示脚本说明
+
+- 更新时默认只暂存 KMD，避免在线替换活动驱动；`-StageOnly` 明确只暂存。
+- `elish-gpu.ps1 -Action display-off` 在 KMD 尚未绑定时允许写入安全的 `DisplayEnable=0`；`display-on` 必须先确认 `elishgpu` 服务及 `ImagePath` 已存在，否则不会禁用 BasicDisplay。
+- **GPU 频率上限参数化**：`A650_MAX_FREQ_HZ` 与投票路径中的硬性 `670 MHz` 限制改为启动时读取 `Parameters\GpuMaxClockMHz`（默认 670，可设 845/940）。该值同时约束 SM8250 调频线程的最大 OPP、GMU 投票上限、`DXGKQAITYPE_NODEPERFDATA` 与 `MSM_PARAM_MAX_FREQ`。默认仍是 670 MHz 的保守基线；845/940 MHz 在本机未复现挂死，需要时用脚本开启：
+
+  ```powershell
+  # 需要管理员 PowerShell；写入后重启生效
+  .\Platform\Extensions\Scripts\elish-gpu.ps1 -Action gpu-clock-940
+  .\Platform\Extensions\Scripts\elish-gpu.ps1 -Action gpu-clock-845
+  .\Platform\Extensions\Scripts\elish-gpu.ps1 -Action gpu-clock-default   # 回到 670 MHz
+  .\Platform\Extensions\Scripts\elish-gpu.ps1 -Action status              # 查看当前上限
+  ```

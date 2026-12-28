@@ -1,0 +1,3 @@
+LIBRARY elish_d3d12umd
+EXPORTS
+    OpenAdapter12

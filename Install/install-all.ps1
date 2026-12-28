@@ -5,9 +5,14 @@
     [int]$AutoRebootSeconds = 0,
     [switch]$LiveInstall,
     [switch]$SkipKona,
-    [switch]$OnlyD3D11Umd
+    [switch]$OnlyD3D11Umd,
+    [switch]$DisplayOn
 )
 
+try {
+    Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction Stop | Out-Null
+} catch {
+}
 
 # Always relaunch this installer with a high-integrity token before touching
 # DriverStore, System32, BCD, certificates or HKLM. An account named
@@ -38,6 +43,7 @@ if (-not (Test-ElishProcessElevated)) {
     if ($LiveInstall) { $invoke += ' -LiveInstall' }
     if ($SkipKona) { $invoke += ' -SkipKona' }
     if ($OnlyD3D11Umd) { $invoke += ' -OnlyD3D11Umd' }
+    if ($DisplayOn) { $invoke += ' -DisplayOn' }
 
     $childScript = @"
 `$ErrorActionPreference = 'Stop'
@@ -76,25 +82,82 @@ catch {
 
 $ErrorActionPreference = "Continue"
 
+# Capture the pre-install GPU state before pnputil can create/update the service.
+# Existing installations keep their display ownership configuration untouched.
+$gpuServiceRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\elishgpu"
+$legacyGpuServiceRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\elishrgpu"
+$gpuParamsRegistryPath = Join-Path $gpuServiceRegistryPath 'Parameters'
+$legacyGpuParamsRegistryPath = Join-Path $legacyGpuServiceRegistryPath 'Parameters'
+$gpuServiceKeyExistedBeforeInstall = Test-Path -LiteralPath $gpuServiceRegistryPath
+$legacyGpuServiceKeyExistedBeforeInstall = Test-Path -LiteralPath $legacyGpuServiceRegistryPath
+$gpuServiceImagePathBeforeInstall = (Get-ItemProperty -Path $gpuServiceRegistryPath -Name 'ImagePath' -ErrorAction SilentlyContinue).ImagePath
+$legacyGpuServiceImagePathBeforeInstall = (Get-ItemProperty -Path $legacyGpuServiceRegistryPath -Name 'ImagePath' -ErrorAction SilentlyContinue).ImagePath
+$gpuServiceExistedBeforeInstall = ($gpuServiceKeyExistedBeforeInstall -and -not [string]::IsNullOrWhiteSpace([string]$gpuServiceImagePathBeforeInstall)) -or
+    ($legacyGpuServiceKeyExistedBeforeInstall -and -not [string]::IsNullOrWhiteSpace([string]$legacyGpuServiceImagePathBeforeInstall))
+$gpuParamsReadPath = if (Test-Path -LiteralPath $gpuParamsRegistryPath) { $gpuParamsRegistryPath } else { $legacyGpuParamsRegistryPath }
+$displayEnableBeforeInstall = (Get-ItemProperty -Path $gpuParamsReadPath -Name 'DisplayEnable' -ErrorAction SilentlyContinue).DisplayEnable
+# BasicDisplay Start=4 alone is NOT proof that elishgpu was previously installed:
+# firmware/OEM images can ship with BasicDisplay disabled. Only an existing service
+# with ImagePath or an explicit DisplayEnable=1 marker establishes an existing GPU setup.
+$gpuWasPreviouslyInstalled = $gpuServiceExistedBeforeInstall -or ($displayEnableBeforeInstall -eq 1)
+$gpuIdentityMigration = $legacyGpuServiceKeyExistedBeforeInstall
+
+function Copy-LegacyElishGpuParameters {
+    $oldSub = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\elishrgpu\Parameters', $false)
+    if ($null -eq $oldSub) { return }
+    $newSub = $null
+    try {
+        $newSub = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SYSTEM\CurrentControlSet\Services\elishgpu\Parameters')
+        foreach ($name in $oldSub.GetValueNames()) {
+            # The legacy service is authoritative during identity migration. Overwrite
+            # any defaults created by AddService so DisplayEnable and restore markers survive.
+            $value = $oldSub.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $kind = $oldSub.GetValueKind($name)
+            $newSub.SetValue($name, $value, $kind)
+        }
+        $newSub.Flush()
+        Write-Host '  -> [身份迁移] 已保留旧 elishrgpu Parameters（包括 DisplayEnable / BasicDisplay 恢复值）到 elishgpu。' -ForegroundColor Cyan
+    }
+    finally {
+        if ($newSub) { $newSub.Dispose() }
+        $oldSub.Dispose()
+    }
+}
+
 $KonaDir = Join-Path $RootPath "Platform\Kona"
 $DrvDir  = Join-Path $RootPath "Platform\Drivers"
 $FwDir   = Join-Path $RootPath "Platform\Extensions\Firmware\System32_drivers"
 $ScrDir  = Join-Path $RootPath "Platform\Extensions\Scripts"
+$GpuFirmwareSource = Join-Path $FwDir 'elish-gpu'
+$GpuFirmwareTarget = Join-Path $env:SystemRoot 'System32\drivers\elish-gpu'
+$GpuFirmwareNames = @('a650_gmu.bin', 'a650_sqe.fw', 'a650_zap.elf')
+$missingGpuFirmwareSource = @($GpuFirmwareNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $GpuFirmwareSource $_) -PathType Leaf) })
+if ($missingGpuFirmwareSource.Count -gt 0) {
+    throw "Elish A650 firmware source is incomplete under '$GpuFirmwareSource'. Missing: $($missingGpuFirmwareSource -join ', ')"
+}
 
 $script:RebootRequired = $false
 $script:RebootDrivers  = New-Object System.Collections.Generic.List[string]
 
-function Install-AtomicD3D11UmdFile {
+# DisplayOn is intentionally limited to two boot-time switches:
+#   elishgpu\Parameters\DisplayEnable = 1
+#   BasicDisplay\Start = 4 (disable Microsoft BasicDisplay fallback)
+# Do not write CCD paths, monitor IDs, mode, DPI, scaling, rotation or refresh settings.
+
+function Install-AtomicGpuUmdFile {
     param(
         [Parameter(Mandatory = $true)][string]$SourcePath,
-        [Parameter(Mandatory = $true)][string]$DestinationPath
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [switch]$RequireImmediate
     )
 
+    $ErrorActionPreference = 'Stop'
+    $leaf = [IO.Path]::GetFileName($DestinationPath)
     if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
-        throw "Native ARM64 DXVK UMD source is missing: $SourcePath"
+        throw "GPU UMD source is missing: $SourcePath"
     }
     if ((Get-Item -LiteralPath $SourcePath).Length -le 0) {
-        throw "Native ARM64 DXVK UMD source is empty: $SourcePath"
+        throw "GPU UMD source is empty: $SourcePath"
     }
     $sourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash
     $destinationDirectory = Split-Path -Parent $DestinationPath
@@ -103,7 +166,7 @@ function Install-AtomicD3D11UmdFile {
     if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
         $currentHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
         if ($currentHash -eq $sourceHash) {
-            Write-Host "  -> [无需替换] elish_d3d11umd.dll 已是目标版本 (SHA256=$($sourceHash.Substring(0,12)))" -ForegroundColor Green
+            Write-Host "  -> [无需替换] $leaf 已是目标版本 (SHA256=$($sourceHash.Substring(0,12)))" -ForegroundColor Green
             return [pscustomobject]@{ RebootRequired = $false; AlreadyCurrent = $true; BackupPath = $null; Hash = $sourceHash }
         }
     }
@@ -120,7 +183,6 @@ public static class ElishAtomicUmdNative {
 '@ -ErrorAction Stop
     }
 
-    $leaf = [IO.Path]::GetFileName($DestinationPath)
     $token = [Guid]::NewGuid().ToString('N')
     $stagedPath = Join-Path $destinationDirectory ('.' + $leaf + '.stage.' + $token)
     $backupPath = Join-Path $destinationDirectory ('.' + $leaf + '.backup.' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') + '.' + $token.Substring(0,8))
@@ -132,7 +194,7 @@ public static class ElishAtomicUmdNative {
             [IO.File]::Copy($SourcePath, $stagedPath, $false)
         }
         catch {
-            throw "Cannot stage elish_d3d11umd.dll in '$destinationDirectory'. The installer must be elevated; Win32/HResult=$('{0:X8}' -f $_.Exception.HResult): $($_.Exception.Message)"
+            throw "Cannot stage $leaf in '$destinationDirectory'. Check installer elevation. $($_.Exception.GetBaseException().Message)"
         }
         $stagedHash = (Get-FileHash -LiteralPath $stagedPath -Algorithm SHA256).Hash
         if ($stagedHash -ne $sourceHash) { throw "Staged UMD hash mismatch: expected $sourceHash, got $stagedHash" }
@@ -145,17 +207,20 @@ public static class ElishAtomicUmdNative {
                     throw "Atomic replacement completed but destination hash mismatch: $installedHash"
                 }
                 $script:RebootRequired = $true
-                $script:RebootDrivers.Add('elish_d3d11umd.dll')
+                $script:RebootDrivers.Add($leaf)
                 Write-Host "  -> [原子替换成功] 文件已更新；为确保 DWM/驱动宿主重新加载新 UMD，请重启 Windows。旧文件备份：$backupPath" -ForegroundColor Green
                 return [pscustomobject]@{ RebootRequired = $true; DeferredReboot = $false; AlreadyCurrent = $false; BackupPath = $backupPath; Hash = $sourceHash }
             }
             catch {
                 $replaceError = $_
-                $nativeCode = [int]($replaceError.Exception.HResult -band 0xFFFF)
+                $nativeCode = [int]($replaceError.Exception.GetBaseException().HResult -band 0xFFFF)
                 if ($nativeCode -notin @(32, 33, 1175, 1176, 1177)) {
                     throw "Atomic replacement failed (Win32=$nativeCode): $($replaceError.Exception.Message)"
                 }
-                Write-Warning "elish_d3d11umd.dll 正被系统/进程占用 (Win32=$nativeCode)，将安排重启时替换。"
+                if ($RequireImmediate) {
+                    throw "Cannot bind the GPU while $DestinationPath is locked (Win32=$nativeCode). Close applications using the file or reboot, then rerun the installer."
+                }
+                Write-Warning "$leaf 正被系统/进程占用 (Win32=$nativeCode)，将安排重启时替换。"
                 try {
                     [IO.File]::Copy($DestinationPath, $backupPath, $false)
                     $backupHash = (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash
@@ -178,8 +243,8 @@ public static class ElishAtomicUmdNative {
             }
             $pendingReboot = $true
             $script:RebootRequired = $true
-            $script:RebootDrivers.Add('elish_d3d11umd.dll')
-            Write-Warning "已安排重启时原子替换 elish_d3d11umd.dll；请重启 Windows 后生效。临时文件：$stagedPath"
+            $script:RebootDrivers.Add($leaf)
+            Write-Warning "已安排重启时原子替换 $leaf。临时文件：$stagedPath"
             return [pscustomobject]@{ RebootRequired = $true; DeferredReboot = $true; AlreadyCurrent = $false; BackupPath = $backupPath; Hash = $sourceHash }
         }
         else {
@@ -187,8 +252,8 @@ public static class ElishAtomicUmdNative {
             $installedHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
             if ($installedHash -ne $sourceHash) { throw "New UMD destination hash mismatch: $installedHash" }
             $script:RebootRequired = $true
-            $script:RebootDrivers.Add('elish_d3d11umd.dll')
-            Write-Host '  -> [原子安装成功] elish_d3d11umd.dll 已安装；请重启 Windows 后使用新版本。' -ForegroundColor Green
+            $script:RebootDrivers.Add($leaf)
+            Write-Host "  -> [原子安装成功] $leaf 已安装，请重启 Windows 后使用新版本。" -ForegroundColor Green
             return [pscustomobject]@{ RebootRequired = $true; DeferredReboot = $false; AlreadyCurrent = $false; BackupPath = $null; Hash = $sourceHash }
         }
     }
@@ -199,11 +264,37 @@ public static class ElishAtomicUmdNative {
     }
 }
 
+function Install-ElishGpuUserModeFiles {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [Parameter(Mandatory = $true)][string]$WindowsRoot,
+        [Parameter(Mandatory = $true)][string[]]$RelativePaths,
+        [switch]$RequireImmediate
+    )
+    $ErrorActionPreference = 'Stop'
+    if (-not [Environment]::Is64BitProcess) {
+        throw 'Run the GPU installer in native 64-bit PowerShell to avoid System32 redirection.'
+    }
+    $deferred = 0
+    foreach ($relative in $RelativePaths) {
+        $source = Join-Path $PackageRoot $relative
+        $target = Join-Path $WindowsRoot $relative
+        $result = Install-AtomicGpuUmdFile -SourcePath $source -DestinationPath $target -RequireImmediate:$RequireImmediate
+        if ($result.DeferredReboot) {
+            if ($RequireImmediate) { throw "GPU file is not ready for immediate binding: $target" }
+            $deferred++
+        } elseif (-not $result.Hash) {
+            throw "GPU file verification failed: $target"
+        }
+    }
+    Write-Host ("  -> [GPU] 已校验 {0} 个用户态文件，等待重启替换 {1} 个。" -f $RelativePaths.Count, $deferred) -ForegroundColor Green
+}
+
 if ($OnlyD3D11Umd) {
     $ErrorActionPreference = 'Stop'
-    $nativeUmdSource = Join-Path $DrvDir '16_elish-rgpu\system32\elish_d3d11umd.dll'
+    $nativeUmdSource = Join-Path $DrvDir '16_elish-gpu\system32\elish_d3d11umd.dll'
     $nativeUmdDestination = Join-Path $env:SystemRoot 'System32\elish_d3d11umd.dll'
-    $installResult = Install-AtomicD3D11UmdFile -SourcePath $nativeUmdSource -DestinationPath $nativeUmdDestination
+    $installResult = Install-AtomicGpuUmdFile -SourcePath $nativeUmdSource -DestinationPath $nativeUmdDestination
     if ($installResult.RebootRequired -and $installResult.DeferredReboot) {
         Write-Host '本次仅更新 ARM64 D3D11 UMD；目标 DLL 被占用，已安排在下次启动时替换。请重启 Windows 生效。未触碰 KMD、Turnip ICD 或其他 DLL。' -ForegroundColor Yellow
     }
@@ -219,20 +310,32 @@ if ($OnlyD3D11Umd) {
 function Install-InfPackage {
     param(
         [string]$InfPath,
-        [switch]$StageOnlyMode
+        [switch]$StageOnlyMode,
+        [switch]$BindMatchingDevice
     )
     $relName = Split-Path $InfPath -Leaf
     Write-Host "Installing $InfPath"
-    if ($StageOnlyMode -or (-not $LiveInstall)) {
+    if ($StageOnlyMode) {
+        # Explicit StageOnly always stages without binding/updating a live device.
         & pnputil.exe /add-driver "$InfPath" | Out-Host
         $code = $LASTEXITCODE
         if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) {
             $script:RebootRequired = $true
             $script:RebootDrivers.Add($relName)
         }
-    } else {
+    } elseif ($LiveInstall -or $BindMatchingDevice) {
+        # First-time ROOT\ELISHGPU installation has no active KMD to stop, so it must
+        # bind the staged package to the root-enumerated device immediately. Existing
+        # installations stay stage-only unless LiveInstall was explicitly requested.
         & pnputil.exe /add-driver "$InfPath" /install | Out-Host
         $code = $LASTEXITCODE
+    } else {
+        & pnputil.exe /add-driver "$InfPath" | Out-Host
+        $code = $LASTEXITCODE
+        if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) {
+            $script:RebootRequired = $true
+            $script:RebootDrivers.Add($relName)
+        }
     }
     # Guard against Windows PnP auto-scheduling an unexpected mid-script reboot timer
     & shutdown.exe /a 2>$null | Out-Null
@@ -249,6 +352,143 @@ function Install-InfPackage {
         Write-Warning "  -> [失败] $relName 安装返回码 $code"
     }
     return $code
+}
+
+function Get-ElishGpuPnpDevices {
+    $devices = @()
+    if (Get-Command Get-PnpDevice -ErrorAction SilentlyContinue) {
+        $devices = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+            $_.InstanceId -like 'ROOT\ELISHGPU\*'
+        })
+    }
+    if ($devices.Count -gt 1) {
+        $devices = @($devices | Sort-Object InstanceId)
+        Write-Warning ("Found {0} ROOT\ELISHGPU instances. The installer will bind the INF to matching nodes and register UMD/Vulkan values for each resolvable Display-class instance; inspect duplicates after the first successful install." -f $devices.Count)
+    }
+    if ($devices.Count -gt 0) { return $devices }
+
+    # Registry fallback for systems where the PnpDevice module does not return the
+    # freshly registered software PDO yet. This enumerates only ELISHGPU instance keys,
+    # never the protected Display-class Properties subtree.
+    $enumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\ROOT\ELISHGPU'
+    if (Test-Path -LiteralPath $enumRoot) {
+        foreach ($key in @(Get-ChildItem -LiteralPath $enumRoot -ErrorAction SilentlyContinue)) {
+            $instanceId = 'ROOT\ELISHGPU\' + $key.PSChildName
+            $devices += [pscustomobject]@{ InstanceId = $instanceId; FriendlyName = 'Qualcomm Adreno 650 (elish)'; Status = 'Unknown' }
+        }
+    }
+    return $devices
+}
+
+function Ensure-ElishGpuRootDevice {
+    $existing = @(Get-ElishGpuPnpDevices)
+    if ($existing.Count -gt 0) {
+        Write-Host ("  -> [PnP] Found existing GPU node: {0}" -f $existing[0].InstanceId) -ForegroundColor Green
+        return $existing[0]
+    }
+
+    if (-not ('ElishGpuSetupApi' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ElishGpuSetupApi {
+  [StructLayout(LayoutKind.Sequential)] public struct SP_DEVINFO_DATA {
+    public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved;
+  }
+  [DllImport("setupapi.dll", SetLastError=true)]
+  public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid ClassGuid, IntPtr hwndParent);
+  [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  public static extern bool SetupDiCreateDeviceInfoW(IntPtr DeviceInfoSet, string DeviceName, ref Guid ClassGuid, string DeviceDescription, IntPtr hwndParent, uint CreationFlags, ref SP_DEVINFO_DATA DeviceInfoData);
+  [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  public static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, uint Property, byte[] PropertyBuffer, uint PropertyBufferSize);
+  [DllImport("setupapi.dll", SetLastError=true)]
+  public static extern bool SetupDiCallClassInstaller(uint InstallFunction, IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData);
+  [DllImport("setupapi.dll", SetLastError=true)]
+  public static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+}
+'@ -ErrorAction Stop
+    }
+
+    $displayClass = [Guid]'{4d36e968-e325-11ce-bfc1-08002be10318}'
+    $set = [ElishGpuSetupApi]::SetupDiCreateDeviceInfoList([ref]$displayClass, [IntPtr]::Zero)
+    if ($set -eq [IntPtr]::Zero -or $set.ToInt64() -eq -1) {
+        $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        throw "SetupDiCreateDeviceInfoList failed for ROOT\\ELISHGPU (Win32=$code)."
+    }
+    try {
+        $data = New-Object ElishGpuSetupApi+SP_DEVINFO_DATA
+        $data.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($data)
+        if (-not [ElishGpuSetupApi]::SetupDiCreateDeviceInfoW($set, 'ELISHGPU', [ref]$displayClass, 'Qualcomm Adreno 650 (elish)', [IntPtr]::Zero, 1, [ref]$data)) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw "SetupDiCreateDeviceInfoW failed for ROOT\\ELISHGPU (Win32=$code)."
+        }
+        # SPDRP_HARDWAREID = 1; a MULTI_SZ requires two terminating NULs.
+        $hardwareIds = [Text.Encoding]::Unicode.GetBytes("ROOT\ELISHGPU`0`0")
+        if (-not [ElishGpuSetupApi]::SetupDiSetDeviceRegistryPropertyW($set, [ref]$data, 1, $hardwareIds, [uint32]$hardwareIds.Length)) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw "SetupDiSetDeviceRegistryPropertyW(SPDRP_HARDWAREID) failed (Win32=$code)."
+        }
+        # DIF_REGISTERDEVICE = 0x19.
+        if (-not [ElishGpuSetupApi]::SetupDiCallClassInstaller(0x19, $set, [ref]$data)) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw "SetupDiCallClassInstaller(DIF_REGISTERDEVICE) failed (Win32=$code)."
+        }
+    }
+    finally {
+        [void][ElishGpuSetupApi]::SetupDiDestroyDeviceInfoList($set)
+    }
+
+    # Deliberately do not run pnputil /scan-devices here. A scan can start a just-staged
+    # display KMD while this installer still has other device packages/registration work
+    # to complete. The ROOT devnode is registered now; Plug and Play will match the staged
+    # INF during the one final reboot, after every non-GPU driver has completed.
+    Write-Host '  -> [PnP] ROOT\ELISHGPU software devnode registered; driver scan/bind deferred until final reboot.' -ForegroundColor Yellow
+    $created = @()
+    for ($attempt = 0; $attempt -lt 12; $attempt++) {
+        $created = @(Get-ElishGpuPnpDevices)
+        if ($created.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($created.Count -eq 0) {
+        throw 'SetupAPI registered the GPU device but ROOT\\ELISHGPU did not appear in the PnP/Enum registry. No PnP scan was issued; inspect SetupAPI.dev.log.'
+    }
+    Write-Host ("  -> [PnP] Created GPU node: {0}" -f $created[0].InstanceId) -ForegroundColor Green
+    return $created[0]
+}
+
+function Get-ElishGpuClassRegistryPath([string]$InstanceId) {
+    if ([string]::IsNullOrWhiteSpace($InstanceId)) { return $null }
+    $enumPath = 'HKLM:\SYSTEM\CurrentControlSet\Enum\' + $InstanceId
+    if (-not (Test-Path -LiteralPath $enumPath)) { return $null }
+    $device = Get-ItemProperty -LiteralPath $enumPath -ErrorAction SilentlyContinue
+    $driverRef = [string]$device.Driver
+    if ([string]::IsNullOrWhiteSpace($driverRef) -and (Get-Command Get-PnpDeviceProperty -ErrorAction SilentlyContinue)) {
+        $driverProperty = Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName 'DEVPKEY_Device_Driver' -ErrorAction SilentlyContinue
+        if ($driverProperty -and $driverProperty.Data) { $driverRef = [string]$driverProperty.Data }
+    }
+    if ([string]::IsNullOrWhiteSpace($driverRef)) { return $null }
+    $prefix = '\Registry\Machine\System\CurrentControlSet\Control\Class\'
+    if ($driverRef.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        $driverRef = $driverRef.Substring($prefix.Length)
+    }
+    $driverRef = $driverRef.TrimStart('\')
+    $classPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\' + $driverRef
+    if (Test-Path -LiteralPath $classPath) { return $classPath }
+    return $null
+}
+
+function Set-ElishRegistryMultiString([string]$Path, [string]$Name, [string[]]$Values) {
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Registry key does not exist: $Path" }
+    # UserModeDriverName is positional (D3D9 through D3D12). Keep repeated DLL names.
+    $expected = @($Values | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($expected.Count -eq 0) { throw "Refusing to write an empty MultiSZ value: $Path\$Name" }
+    # Replace the value in place so an active adapter never sees a missing mapping.
+    New-ItemProperty -LiteralPath $Path -Name $Name -Value ([string[]]$expected) -PropertyType MultiString -Force -ErrorAction Stop | Out-Null
+    $actualProperty = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
+    $actual = @($actualProperty.$Name | ForEach-Object { [string]$_ })
+    if (($actual -join "`n") -cne ($expected -join "`n")) {
+        throw "Registry MultiSZ verification failed: $Path\$Name expected=[$($expected -join ';')] actual=[$($actual -join ';')]"
+    }
 }
 
 Write-Host "=== 0. Ensuring BCD boot settings (via ESP /store) & importing ElishTestDriverCert.cer ===" -ForegroundColor Cyan
@@ -284,7 +524,7 @@ if (Test-Path $cerPath) {
 
 Write-Host "=== 1. Copying firmware tree to C:\Windows\System32\drivers ===" -ForegroundColor Cyan
 if (Test-Path $FwDir) {
-    Get-ChildItem $FwDir -Directory | ForEach-Object {
+    Get-ChildItem $FwDir -Directory | Where-Object { $_.Name -ne 'elish-gpu' } | ForEach-Object {
         $dstSub = Join-Path "C:\Windows\System32\drivers" $_.Name
         New-Item -ItemType Directory -Path $dstSub -Force | Out-Null
         Copy-Item (Join-Path $_.FullName "*") $dstSub -Recurse -Force
@@ -294,6 +534,24 @@ if (Test-Path $FwDir) {
         Copy-Item $_.FullName "C:\Windows\System32\drivers\" -Force
         Write-Host "Copied file -> $($_.Name)"
     }
+}
+
+# Adreno 650 firmware is independent of the KMD INF/DriverStore package.
+# Install it from the canonical Platform Extensions firmware tree and verify exact bytes.
+New-Item -ItemType Directory -Path $GpuFirmwareTarget -Force | Out-Null
+foreach ($firmwareName in $GpuFirmwareNames) {
+    $sourceFirmware = Join-Path $GpuFirmwareSource $firmwareName
+    $targetFirmware = Join-Path $GpuFirmwareTarget $firmwareName
+    $sourceHash = (Get-FileHash -LiteralPath $sourceFirmware -Algorithm SHA256).Hash
+    $copyRequired = $true
+    if (Test-Path -LiteralPath $targetFirmware -PathType Leaf) {
+        $targetHash = (Get-FileHash -LiteralPath $targetFirmware -Algorithm SHA256).Hash
+        $copyRequired = ($sourceHash -ne $targetHash)
+    }
+    if ($copyRequired) { Copy-Item -LiteralPath $sourceFirmware -Destination $targetFirmware -Force }
+    $installedHash = (Get-FileHash -LiteralPath $targetFirmware -Algorithm SHA256).Hash
+    if ($installedHash -ne $sourceHash) { throw "GPU firmware copy verification failed: $targetFirmware" }
+    Write-Host ("[GPU FW] {0} -> {1} SHA256={2}" -f $firmwareName, $targetFirmware, $installedHash) -ForegroundColor DarkGray
 }
 
 Write-Host "=== 2. Installing Kona platform drivers (01..16 in priority order) ===" -ForegroundColor Cyan
@@ -345,10 +603,10 @@ function Test-ElishSlpiFirmwareSet([string]$Directory) {
     }
 }
 
-Write-Host "=== 3. Installing Xiaomi Pad 5 Pro driver INFs (GPS, Torch and rgpu are handled separately) ===" -ForegroundColor Cyan
+Write-Host "=== 3. Installing Xiaomi Pad 5 Pro driver INFs (GPS, Torch and elish-gpu are handled separately) ===" -ForegroundColor Cyan
 if (Test-Path $DrvDir) {
     foreach ($driverPackage in (Get-ChildItem $DrvDir -Directory | Sort-Object Name)) {
-        if ($driverPackage.Name -match 'elish-gps$|elish-torch$|elish-rgpu$') { continue }
+        if ($driverPackage.Name -match 'elish-gps$|elish-torch$|elish-gpu$') { continue }
         if ($driverPackage.Name -eq '09_elish-sensors') {
             $sensorSource = Join-Path $FwDir 'elish-sensors'
             $sensorTarget = Join-Path $env:SystemRoot 'System32\drivers\elish-sensors'
@@ -418,66 +676,59 @@ if ($rtcSys) {
     sc.exe start elish-rtc 2>$null | Out-Null
 }
 
-Write-Host "=== 5b. Installing 16_elish-rgpu (Adreno 650 WDDM v2 + DXVK D3D11 / Turnip) ===" -ForegroundColor Cyan
-$rgpuDir = Join-Path $DrvDir "16_elish-rgpu"
-if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) {
-    # Keep package-side copies out of Windows until pnputil has staged the INF.
-    function Copy-LockedSafe($srcDir, $dstDir, [string[]]$ExcludeNames = @()) {
-        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
-        Get-ChildItem $srcDir -File | Where-Object { $_.Name -notin $ExcludeNames } | ForEach-Object {
-            $dstFile = Join-Path $dstDir $_.Name
-            $needCopy = $true
-            if (Test-Path $dstFile) {
-                $h1 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-                $h2 = (Get-FileHash $dstFile -Algorithm SHA256).Hash
-                if ($h1 -eq $h2) { $needCopy = $false }
-            }
-            if ($needCopy) {
-                try {
-                    Copy-Item $_.FullName $dstFile -Force -ErrorAction Stop
-                } catch {
-                    $tmpFile = "$dstFile.new"
-                    Copy-Item $_.FullName $tmpFile -Force
-                    Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class ElishPendingMove{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]public static extern bool MoveFileEx(string src,string dst,int flags);}' -ErrorAction SilentlyContinue
-                    [void][ElishPendingMove]::MoveFileEx($tmpFile, $dstFile, 5)
-                    $script:RebootRequired = $true
-                    $script:RebootDrivers.Add($_.Name)
-                }
-            }
-        }
-    }
-    $system32Src = Join-Path $rgpuDir "system32"
-    $syswow64Src = Join-Path $rgpuDir "syswow64"
+Write-Host "=== 5b. Creating ROOT\ELISH_TORCH node (if missing) & installing 12_elish-torch ===" -ForegroundColor Cyan
+$torchDev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -like "*ELISH_TORCH*" }
+if (-not $torchDev) {
+    Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class TorchDev{[StructLayout(LayoutKind.Sequential)]public struct D{public uint s;public Guid g;public uint i;public IntPtr r;}[DllImport("setupapi.dll",SetLastError=true)]public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid g,IntPtr h);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiCreateDeviceInfoW(IntPtr l,string n,ref Guid g,string d,IntPtr h,uint f,ref D o);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr l,ref D o,uint p,byte[] b,uint sz);[DllImport("setupapi.dll",SetLastError=true)]public static extern bool SetupDiCallClassInstaller(uint f,IntPtr l,ref D o);[DllImport("setupapi.dll")]public static extern bool SetupDiDestroyDeviceInfoList(IntPtr l);}'
+    $tg = [Guid]"{4d36e97d-e325-11ce-bfc1-08002be10318}"
+    $th = [TorchDev]::SetupDiCreateDeviceInfoList([ref]$tg, [IntPtr]::Zero)
+    $td = New-Object TorchDev+D; $td.s = [Runtime.InteropServices.Marshal]::SizeOf($td)
+    [void][TorchDev]::SetupDiCreateDeviceInfoW($th, "ELISH_TORCH", [ref]$tg, "Xiaomi Pad 5 Pro PM8150L Torch LED", [IntPtr]::Zero, 1, [ref]$td)
+    $tb = [Text.Encoding]::Unicode.GetBytes("ROOT\ELISH_TORCH`0`0")
+    [void][TorchDev]::SetupDiSetDeviceRegistryPropertyW($th, [ref]$td, 1, $tb, $tb.Length)
+    [void][TorchDev]::SetupDiCallClassInstaller(0x19, $th, [ref]$td)
+    [void][TorchDev]::SetupDiDestroyDeviceInfoList($th)
+}
+$torchInf = Get-ChildItem $DrvDir -Filter "elish-torch.inf" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+if ($torchInf) {
+    Install-InfPackage -InfPath $torchInf -StageOnlyMode:$StageOnly
+}
 
-    # Validate the complete signed KMD + firmware + UMD/ICD payload before any
-    # PnP node is created or a package is staged. A partial install is unsafe.
-    $rgpuInf = Join-Path $rgpuDir "elishrgpu.inf"
-    $rgpuSys = Join-Path $rgpuDir "elishrgpu.sys"
-    $partialGpuMarker = Join-Path $rgpuDir "GPU_PACKAGE_INCOMPLETE.txt"
+
+Write-Host "=== 6. FINAL GPU PHASE: stage 16_elish-gpu after all other driver packages/services ===" -ForegroundColor Cyan
+Write-Host '  -> All Kona, platform, GPS, OTG, RTC and Torch installation/registration phases have finished.' -ForegroundColor DarkGray
+$gpuDir = Join-Path $DrvDir "16_elish-gpu"
+if ((Test-Path $gpuDir) -and (Test-Path (Join-Path $gpuDir "elishgpu.inf"))) {
+    $system32Src = Join-Path $gpuDir 'system32'
+    $syswow64Src = Join-Path $gpuDir 'syswow64'
+    # Use one ordered list for validation and deployment. Install dependencies
+    # before the entry points that DWM and applications can load.
+    $gpuUserModeFiles = @(
+        'system32\vulkan_freedreno.dll', 'system32\vulkan_freedreno_x64.dll',
+        'syswow64\vulkan_freedreno_x86.dll',
+        'system32\freedreno_icd.aarch64.json', 'system32\freedreno_icd.x64.json',
+        'syswow64\freedreno_icd.x86.json',
+        'system32\elish_a650_ogl_zink.dll', 'syswow64\elish_a650_ogl_zink_x86.dll',
+        'system32\elish_a650_ogl.dll', 'syswow64\elish_a650_ogl_x86.dll',
+        'system32\elish_d3d11umd.dll', 'system32\elish_d3d11umd_x64.dll',
+        'syswow64\elish_d3d11umd_x86.dll',
+        'system32\elish_d3d12umd_a64.dll', 'system32\elish_d3d12umd_x64.dll',
+        'system32\elish_d3d12umd.dll'
+    )
+    # Validate the complete signed KMD + UMD/ICD payload before any
+    # PnP node is created or a package is staged. GPU firmware is installed separately from Platform Extensions.
+    $gpuInf = Join-Path $gpuDir "elishgpu.inf"
+    $gpuSys = Join-Path $gpuDir "elishgpu.sys"
+    $partialGpuMarker = Join-Path $gpuDir "GPU_PACKAGE_INCOMPLETE.txt"
     if (Test-Path -LiteralPath $partialGpuMarker -PathType Leaf) {
         $partialDetails = Get-Content -LiteralPath $partialGpuMarker -ErrorAction SilentlyContinue
-        throw "elish-rgpu package is an intentionally partial component build and is not installable yet. Build the missing DXVK/Turnip component(s) first. Details: $($partialDetails -join '; ')"
+        throw "elish-gpu package is an intentionally partial component build and is not installable yet. Build the missing DXVK, Turnip or D3D12 component(s) first. Details: $($partialDetails -join '; ')"
     }
-    $requiredGpuFiles = @(
-        $rgpuInf,
-        $rgpuSys,
-        (Join-Path $rgpuDir "elishrgpu.cat"),
-        (Join-Path $rgpuDir "a650_gmu.bin"),
-        (Join-Path $rgpuDir "a650_sqe.fw"),
-        (Join-Path $rgpuDir "a650_zap.elf"),
-        (Join-Path $system32Src "elish_d3d11umd.dll"),
-        (Join-Path $system32Src "elish_d3d11umd_x64.dll"),
-        (Join-Path $system32Src "vulkan_freedreno.dll"),
-        (Join-Path $system32Src "vulkan_freedreno_x64.dll"),
-        (Join-Path $system32Src "freedreno_icd.aarch64.json"),
-        (Join-Path $system32Src "freedreno_icd.x64.json"),
-        (Join-Path $syswow64Src "elish_d3d11umd_x86.dll"),
-        (Join-Path $syswow64Src "vulkan_freedreno_x86.dll"),
-        (Join-Path $syswow64Src "freedreno_icd.x86.json")
-    )
-    $missingGpuFiles = @($requiredGpuFiles | Where-Object { -not (Test-Path -LiteralPath $_) })
+    $requiredGpuFiles = @($gpuInf, $gpuSys, (Join-Path $gpuDir 'elishgpu.cat'))
+    $requiredGpuFiles += @($gpuUserModeFiles | ForEach-Object { Join-Path $gpuDir $_ })
+    $missingGpuFiles = @($requiredGpuFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) -or (Get-Item -LiteralPath $_).Length -le 0 })
     if ($missingGpuFiles.Count -gt 0) {
-        throw "elish-rgpu package incomplete. Run Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa. Missing: $($missingGpuFiles -join ', ')"
+        throw "elish-gpu package incomplete. Run Install\build-all.ps1 -Only elish-gpu -BuildMesa. Missing: $($missingGpuFiles -join ', ')"
     }
     # Validate that each ICD manifest points to the matching sibling DLL. The paths are
     # intentionally relative to the manifest directory, as defined by the Vulkan loader.
@@ -498,18 +749,30 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
         }
     }
 
-    $rgpuDev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains "ROOT\ELISHGPU" }
-    if (-not $rgpuDev) {
-        Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class ElishGpuDev{[StructLayout(LayoutKind.Sequential)]public struct D{public uint s;public Guid g;public uint i;public IntPtr r;}[DllImport("setupapi.dll",SetLastError=true)]public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid g,IntPtr h);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiCreateDeviceInfoW(IntPtr l,string n,ref Guid g,string d,IntPtr h,uint f,ref D o);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr l,ref D o,uint p,byte[] b,uint sz);[DllImport("setupapi.dll",SetLastError=true)]public static extern bool SetupDiCallClassInstaller(uint f,IntPtr l,ref D o);[DllImport("setupapi.dll")]public static extern bool SetupDiDestroyDeviceInfoList(IntPtr l);}' -ErrorAction SilentlyContinue
-        $dg = [Guid]"{4d36e968-e325-11ce-bfc1-08002be10318}"
-        $dh = [ElishGpuDev]::SetupDiCreateDeviceInfoList([ref]$dg, [IntPtr]::Zero)
-        $dd = New-Object ElishGpuDev+D; $dd.s = [Runtime.InteropServices.Marshal]::SizeOf($dd)
-        [void][ElishGpuDev]::SetupDiCreateDeviceInfoW($dh, "ELISHGPU", [ref]$dg, "Qualcomm Adreno 650 (elish)", [IntPtr]::Zero, 1, [ref]$dd)
-        $db = [Text.Encoding]::Unicode.GetBytes("ROOT\ELISHGPU`0`0")
-        [void][ElishGpuDev]::SetupDiSetDeviceRegistryPropertyW($dh, [ref]$dd, 1, $db, $db.Length)
-        [void][ElishGpuDev]::SetupDiCallClassInstaller(0x19, $dh, [ref]$dd)
-        [void][ElishGpuDev]::SetupDiDestroyDeviceInfoList($dh)
+    # Even registering the root device can start a previously staged driver.
+    # Never let DWM see a new adapter with missing UMD/ICD dependencies.
+    $gpuUserModeParams = @{
+        PackageRoot = $gpuDir
+        WindowsRoot = $env:SystemRoot
+        RelativePaths = $gpuUserModeFiles
     }
+    $gpuFilesPrepared = $false
+    if (-not $StageOnly -and -not $gpuWasPreviouslyInstalled) {
+        # Pre-create the service Parameters key before any PnP activity. The first-start
+        # default is display-off; this prevents a newly enumerated KMD from taking display
+        # ownership while the installation transaction is still running.
+        $firstGpuParams = 'HKLM:\SYSTEM\CurrentControlSet\Services\elishgpu\Parameters'
+        if (-not (Test-Path -LiteralPath $firstGpuParams)) { New-Item -Path $firstGpuParams -Force | Out-Null }
+        New-ItemProperty -LiteralPath $firstGpuParams -Name 'DisplayEnable' -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        Write-Host '  -> [GPU 首次启动保护] 已在创建/枚举 GPU 节点前预置 DisplayEnable=0。' -ForegroundColor Yellow
+    }
+    if (-not $gpuServiceExistedBeforeInstall -or $gpuIdentityMigration -or @(Get-ElishGpuPnpDevices).Count -eq 0) {
+        Write-Host '  -> [GPU] 创建设备前安装并校验 D3D11、D3D12、Turnip 和 OpenGL 文件。' -ForegroundColor Cyan
+        Install-ElishGpuUserModeFiles @gpuUserModeParams -RequireImmediate
+        $gpuFilesPrepared = $true
+    }
+    $gpuNode = Ensure-ElishGpuRootDevice
+    $gpuPnp = $gpuNode
 
     # f675: the Venus video decoder driver is a root-enumerated software device as well.
     # pnputil only stages the package - a ROOT\ device has to be created explicitly with
@@ -530,34 +793,60 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
 
     # 1) 打印待安装的驱动版本与哈希
     $newInfVer = "(未知)"
-    if (Test-Path $rgpuInf) {
-        $infRaw = Get-Content $rgpuInf -Raw -ErrorAction SilentlyContinue
+    if (Test-Path $gpuInf) {
+        $infRaw = Get-Content $gpuInf -Raw -ErrorAction SilentlyContinue
         if ($infRaw -match '(?im)^\s*DriverVer\s*=\s*([^\r\n]+)') { $newInfVer = $Matches[1].Trim() }
     }
     $newHash = ""
     $newSysTime = ""
     $newFileVer = ""
-    if (Test-Path $rgpuSys) {
-        $newHash = (Get-FileHash $rgpuSys -Algorithm SHA256).Hash
-        $fi = Get-Item $rgpuSys
+    if (Test-Path $gpuSys) {
+        $newHash = (Get-FileHash $gpuSys -Algorithm SHA256).Hash
+        $fi = Get-Item $gpuSys
         $newSysTime = $fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
         $newFileVer = $fi.VersionInfo.FileVersion
     }
     Write-Host ("  [待安装版本] DriverVer={0} | FileVer={1} | Time={2} | SHA256={3}" -f $newInfVer, $newFileVer, $newSysTime, ($newHash.Substring(0, [Math]::Min(12, $newHash.Length)))) -ForegroundColor Cyan
 
-    # 2) 查询当前系统中正在运行的 elishrgpu 版本与路径
+    # 2) 查询当前系统中正在运行的 elishgpu 版本与路径
     $activeInf = $null
     $activeVer = "(未安装)"
-    $rgpuPnp = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains "ROOT\ELISHGPU" } | Select-Object -First 1
-    if ($rgpuPnp) {
-        $pInf = Get-PnpDeviceProperty -InstanceId $rgpuPnp.InstanceId -KeyName "DEVPKEY_Device_DriverInfPath" -ErrorAction SilentlyContinue
-        $pVer = Get-PnpDeviceProperty -InstanceId $rgpuPnp.InstanceId -KeyName "DEVPKEY_Device_DriverVersion" -ErrorAction SilentlyContinue
-        if ($pInf -and $pInf.Data) { $activeInf = $pInf.Data.ToString().Trim() }
-        if ($pVer -and $pVer.Data) { $activeVer = $pVer.Data.ToString().Trim() }
+    $gpuPnpCandidates = @(Get-ElishGpuPnpDevices)
+    $gpuPnp = if ($gpuPnpCandidates.Count -gt 0) { $gpuPnpCandidates[0] } else { $null }
+    if (Get-Command Get-PnpDeviceProperty -ErrorAction SilentlyContinue) {
+        foreach ($candidate in $gpuPnpCandidates) {
+            $pInf = Get-PnpDeviceProperty -InstanceId $candidate.InstanceId -KeyName 'DEVPKEY_Device_DriverInfPath' -ErrorAction SilentlyContinue
+            if ($pInf -and $pInf.Data) {
+                $gpuPnp = $candidate
+                $activeInf = $pInf.Data.ToString().Trim()
+                $pVer = Get-PnpDeviceProperty -InstanceId $candidate.InstanceId -KeyName 'DEVPKEY_Device_DriverVersion' -ErrorAction SilentlyContinue
+                if ($pVer -and $pVer.Data) { $activeVer = $pVer.Data.ToString().Trim() }
+                break
+            }
+        }
     }
+    # DriverInfPath may be the published oemNN.inf name rather than the original INF name.
+    # Resolve either form against pnputil's DriverStore enumeration before identity decisions.
+    $activeOrigInf = $null
+    if ($activeInf) {
+        $activePkgMatch = @($allOems | Where-Object { $_.Pub -ieq $activeInf -or $_.Orig -ieq $activeInf } | Select-Object -First 1)
+        if ($activePkgMatch.Count -gt 0) { $activeOrigInf = [string]$activePkgMatch[0].Orig }
+        elseif ($activeInf -match '^(elishgpu|elishrgpu)\.inf$') { $activeOrigInf = $activeInf }
+    }
+    if (-not $activeOrigInf) {
+        $oldHasImage = -not [string]::IsNullOrWhiteSpace([string]$legacyGpuServiceImagePathBeforeInstall)
+        $newHasImage = -not [string]::IsNullOrWhiteSpace([string]$gpuServiceImagePathBeforeInstall)
+        if ($oldHasImage -and -not $newHasImage) { $activeOrigInf = 'elishrgpu.inf' }
+        elseif ($newHasImage -and -not $oldHasImage) { $activeOrigInf = 'elishgpu.inf' }
+    }
+    # Identity migration must hash the service that is actually selected by PnP.
+    # A newly-created elishgpu service key can exist while the old elishrgpu INF is
+    # still the active devnode until reboot.
+    $gpuIdentityMigration = [bool]$legacyGpuServiceKeyExistedBeforeInstall -or ($activeOrigInf -ieq 'elishrgpu.inf')
     $activeSysPath = $null
     $activeHash = ""
-    $svcImg = (Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\elishrgpu" -Name "ImagePath" -ErrorAction SilentlyContinue).ImagePath
+    $activeServicePath = if ($activeOrigInf -ieq 'elishrgpu.inf') { $legacyGpuServiceRegistryPath } else { $gpuServiceRegistryPath }
+    $svcImg = (Get-ItemProperty -Path $activeServicePath -Name "ImagePath" -ErrorAction SilentlyContinue).ImagePath
     if ($svcImg) {
         $resolved = $svcImg -replace '^\\SystemRoot\\', 'C:\Windows\'
         if (Test-Path $resolved) {
@@ -567,7 +856,7 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
     }
     Write-Host ("  [当前运行中] InfName={0} | DriverVersion={1} | ImagePath={2} | SHA256={3}" -f $(if ($activeInf) { $activeInf } else { "(无)" }), $activeVer, $(if ($activeSysPath) { $activeSysPath } else { "(无)" }), $(if ($activeHash) { $activeHash.Substring(0, [Math]::Min(12, $activeHash.Length)) } else { "(无)" })) -ForegroundColor Cyan
 
-    # 3) 枚举系统中已安装的所有 elishrgpu.inf 版本，先删除所有非当前使用中的旧版本
+    # 3) 枚举系统中已安装的所有 elishgpu.inf 版本，先删除所有非当前使用中的旧版本
     $enumOut = & pnputil.exe /enum-drivers 2>$null
     $curPub = $null
     $curOrig = $null
@@ -578,8 +867,8 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
             $curPub = $Matches[1]
             $curOrig = $null
             $curVer = $null
-        } elseif ($curPub -and $line -match ':\s*(elishrgpu\.inf)\s*$') {
-            $curOrig = $Matches[1]
+        } elseif ($curPub -and $line -match ':\s*(elishgpu|elishrgpu)\.inf\s*$') {
+            $curOrig = $Matches[0].Split(':')[-1].Trim()
         } elseif ($curPub -and $curOrig -and $line -match '(\d+/\d+/\d+\s+[0-9.]+)\s*$') {
             $curVer = $Matches[1]
         } elseif ($line -match '^\s*$') {
@@ -593,9 +882,14 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
         $allOems.Add([PSCustomObject]@{ Pub = $curPub; Orig = $curOrig; Ver = $curVer })
     }
 
-    Write-Host ("  [DriverStore] 检测到 {0} 个 elishrgpu.inf 包" -f $allOems.Count) -ForegroundColor Cyan
+    Write-Host ("  [DriverStore] 检测到 {0} 个 elishgpu/elishrgpu.inf 包" -f $allOems.Count) -ForegroundColor Cyan
+    $activeDriverStoreIdentityKnown = -not [string]::IsNullOrWhiteSpace([string]$activeOrigInf)
     foreach ($entry in $allOems) {
-        $isActive = ($activeInf -and ($entry.Pub -ieq $activeInf))
+        if (-not $activeDriverStoreIdentityKnown) {
+            Write-Host ("    - {0} | 版本={1} [活动身份未知，保留]" -f $entry.Pub, $(if ($entry.Ver) { $entry.Ver } else { "未知" })) -ForegroundColor Yellow
+            continue
+        }
+        $isActive = ($entry.Orig -ieq $activeOrigInf) -or ($entry.Pub -ieq $activeInf)
         $tag = if ($isActive) { "当前活动" } else { "待清理" }
         Write-Host ("    - {0} | 版本={1} [{2}]" -f $entry.Pub, $(if ($entry.Ver) { $entry.Ver } else { "未知" }), $tag) -ForegroundColor DarkGray
         if (-not $isActive) {
@@ -607,43 +901,178 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
             }
         }
     }
-
-    # 4) 若已有运行中的 elishrgpu 则仅暂存新包（避免触发在线 StopDevice 导致 0x101 蓝屏）；首次全新安装时允许按 $StageOnly 绑定
-    $rgpuInstallExit = 2
-    if (Test-Path $rgpuInf) {
-        $rgpuStageOnly = if ($activeInf) { $true } else { [bool]$StageOnly }
-        $rgpuInstallExit = Install-InfPackage -InfPath $rgpuInf -StageOnlyMode:$rgpuStageOnly
+    if (-not $activeDriverStoreIdentityKnown -and $allOems.Count -gt 0) {
+        Write-Warning 'PnP active DriverInfPath could not be resolved; all Elish DriverStore packages are retained to avoid deleting the active KMD.'
     }
 
-    if ($rgpuInstallExit -in @(0, 259, 3010, 1641)) {
-        # The native ARM64 D3D11 UMD is replaced via ReplaceFile (atomic) or a checked
-        # MoveFileEx reboot operation. Do not let the generic copy helper rename it to .new.
-        Copy-LockedSafe $system32Src "C:\Windows\System32" @('elish_d3d11umd.dll')
-        Copy-LockedSafe $syswow64Src "C:\Windows\SysWOW64"
-        $nativeUmdResult = Install-AtomicD3D11UmdFile -SourcePath (Join-Path $system32Src 'elish_d3d11umd.dll') -DestinationPath (Join-Path $env:SystemRoot 'System32\elish_d3d11umd.dll')
+    # 4) GPU is ALWAYS staged, never live-bound from this all-drivers installer.
+    #    Even with -LiveInstall, binding/starting a display KMD during this script can
+    #    reset the tablet before later drivers (GPS/Torch/services/registry) finish.
+    #    The ROOT\ELISHGPU devnode and signed INF are prepared now; PnP binds the staged
+    #    package at the single final reboot. -LiveInstall remains enabled for non-GPU INFs.
+    $gpuInstallExit = 2
+    $gpuLegacyMigrationPending = [bool]$gpuIdentityMigration -and ($activeOrigInf -ine 'elishgpu.inf')
+    $gpuStageOnly = $true
+    if ($LiveInstall -and -not $StageOnly) {
+        Write-Warning '-LiveInstall applies to the other platform/device packages. elish-gpu is intentionally staged without /install so its KMD cannot start/reboot the tablet before the installer completes.'
+    }
+    if (Test-Path $gpuInf) {
+        if (-not $gpuFilesPrepared) {
+            Install-ElishGpuUserModeFiles @gpuUserModeParams -RequireImmediate
+            $gpuFilesPrepared = $true
+        }
+        Write-Host '  -> [GPU 延迟绑定] pnputil /add-driver only：先导入 DriverStore，不执行 /install 或 /scan-devices；最终重启时由 PnP 绑定并启动 KMD。' -ForegroundColor Cyan
+        $gpuInstallExit = Install-InfPackage -InfPath $gpuInf -StageOnlyMode:$gpuStageOnly
+    }
 
-        # Register D3D11 UMD names for native ARM64, x64 emulation and x86 WOW.
-        $adapterClass = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-        Get-ChildItem $adapterClass -ErrorAction SilentlyContinue | ForEach-Object {
-            $adapter = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
-            if ($adapter.DriverDesc -eq "Qualcomm Adreno 650 (elish)") {
-                $nativeUmd = @("elish_d3d11umd.dll", "elish_d3d11umd.dll", "elish_d3d11umd.dll", "elish_d3d11umd.dll")
-                $x64Umd = @("elish_d3d11umd_x64.dll", "elish_d3d11umd_x64.dll", "elish_d3d11umd_x64.dll", "elish_d3d11umd_x64.dll")
-                $x86Umd = @("elish_d3d11umd_x86.dll", "elish_d3d11umd_x86.dll", "elish_d3d11umd_x86.dll", "elish_d3d11umd_x86.dll")
-                $adapterRegPath = $_.PSPath
-                try {
-                    Set-ItemProperty -Path $adapterRegPath -Name "UserModeDriverName" -Value $nativeUmd -Type MultiString -ErrorAction Stop
-                    Set-ItemProperty -Path $adapterRegPath -Name "UserModeDriverNameX64" -Value $x64Umd -Type MultiString -ErrorAction Stop
-                    Set-ItemProperty -Path $adapterRegPath -Name "UserModeDriverNameWow" -Value $x86Umd -Type MultiString -ErrorAction Stop
-                }
-                catch {
-                    throw "Cannot register Elish D3D11 UMD names in adapter class registry key '$adapterRegPath'. Verify elevation and registry ACL: $($_.Exception.Message)"
-                }
-                # The previous D3D10/Zink path is no longer registered; no OpenGL UMD is shipped.
-                foreach ($legacyName in @("OpenGLDriverName", "OpenGLDriverNameWoW", "OpenGLFlags", "OpenGLFlagsWoW", "OpenGLVersion", "OpenGLVersionWoW")) {
-                    Remove-ItemProperty -Path $_.PSPath -Name $legacyName -ErrorAction SilentlyContinue
+    if ($gpuInstallExit -in @(0, 259, 3010, 1641)) {
+        # No /scan-devices or /install here. The package is staged and the software devnode
+        # is registered, but PnP binding is deliberately left to the final reboot.
+        if ($gpuIdentityMigration -and (Test-Path -LiteralPath $legacyGpuParamsRegistryPath)) {
+            Copy-LegacyElishGpuParameters
+        }
+        # Read the current DriverInfPath without forcing a scan. On first install this is
+        # normally empty until boot-time PnP binds the staged INF; never infer a successful
+        # bind from DriverStore staging alone.
+        $activeInfAfterInstall = $null
+        foreach ($candidate in @(Get-ElishGpuPnpDevices)) {
+            $pInfAfter = Get-PnpDeviceProperty -InstanceId $candidate.InstanceId -KeyName 'DEVPKEY_Device_DriverInfPath' -ErrorAction SilentlyContinue
+            if ($pInfAfter -and $pInfAfter.Data) { $activeInfAfterInstall = [string]$pInfAfter.Data; break }
+        }
+        if ($activeInfAfterInstall) {
+            $activeInf = $activeInfAfterInstall.Trim()
+            # PnPUtil enumeration above happened before this install. Re-enumerate now so
+            # a newly published oemNN.inf can be resolved to its Original Name.
+            $enumAfterInstall = & pnputil.exe /enum-drivers 2>$null
+            $refreshedOems = New-Object System.Collections.Generic.List[object]
+            $pubNow = $null; $origNow = $null; $verNow = $null
+            foreach ($enumLine in $enumAfterInstall) {
+                if ($enumLine -match ':\s*(oem\d+\.inf)\s*$') {
+                    $pubNow = $Matches[1]; $origNow = $null; $verNow = $null
+                } elseif ($pubNow -and $enumLine -match ':\s*(elishgpu|elishrgpu)\.inf\s*$') {
+                    $origNow = $Matches[0].Split(':')[-1].Trim()
+                } elseif ($pubNow -and $origNow -and $enumLine -match '(\d+/\d+/\d+\s+[0-9.]+)\s*$') {
+                    $verNow = $Matches[1]
+                } elseif ($enumLine -match '^\s*$') {
+                    if ($pubNow -and $origNow) { $refreshedOems.Add([PSCustomObject]@{ Pub=$pubNow; Orig=$origNow; Ver=$verNow }) }
+                    $pubNow = $null; $origNow = $null; $verNow = $null
                 }
             }
+            if ($pubNow -and $origNow) { $refreshedOems.Add([PSCustomObject]@{ Pub=$pubNow; Orig=$origNow; Ver=$verNow }) }
+            if ($refreshedOems.Count -gt 0) { $allOems = $refreshedOems }
+            $activePkgAfterInstall = @($allOems | Where-Object { $_.Pub -ieq $activeInf -or $_.Orig -ieq $activeInf } | Select-Object -First 1)
+            if ($activePkgAfterInstall.Count -gt 0) { $activeOrigInf = [string]$activePkgAfterInstall[0].Orig }
+            elseif ($activeInf -match '^(elishgpu|elishrgpu)\.inf$') { $activeOrigInf = $activeInf }
+            else { $activeOrigInf = $null }
+            Write-Host ("  -> [PnP当前绑定] DriverInfPath={0} OriginalInf={1}" -f $activeInf, $(if ($activeOrigInf) { $activeOrigInf } else { '(未知)' })) -ForegroundColor Cyan
+        }
+        # Keep the normal upgrade path staged, with deferred replacement for in-use files.
+        if (-not $gpuFilesPrepared) {
+            Install-ElishGpuUserModeFiles @gpuUserModeParams
+        }
+
+        # Resolve the exact Display-class key through ROOT\ELISHGPU's Enum\...\Driver
+        # reference when a previous binding exists. On first install this is expected to be
+        # unavailable until the final reboot performs PnP binding. Do not enumerate Control\Class:
+        # Windows has a protected Properties
+        # subkey there, which makes Get-ChildItem fail with AccessDenied on some builds.
+        $gpuPnpForRegistry = @(Get-ElishGpuPnpDevices)
+        $registeredAdapterKeys = 0
+        foreach ($gpuPnpEntry in $gpuPnpForRegistry) {
+            $adapterRegPath = Get-ElishGpuClassRegistryPath ([string]$gpuPnpEntry.InstanceId)
+            if (-not $adapterRegPath) { continue }
+            try {
+                $nativeUmd = @('<>', 'elish_d3d11umd.dll', 'elish_d3d11umd.dll', 'elish_d3d12umd.dll')
+                $x64Umd = @('<>', 'elish_d3d11umd_x64.dll', 'elish_d3d11umd_x64.dll')
+                $x86Umd = @('<>', 'elish_d3d11umd_x86.dll', 'elish_d3d11umd_x86.dll')
+                $nativeVk = @(
+                    (Join-Path $env:SystemRoot 'System32\freedreno_icd.aarch64.json'),
+                    (Join-Path $env:SystemRoot 'System32\freedreno_icd.x64.json')
+                )
+                $x86Vk = @((Join-Path $env:SystemRoot 'SysWOW64\freedreno_icd.x86.json'))
+                foreach ($manifestPath in @($nativeVk) + @($x86Vk)) {
+                    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Vulkan ICD manifest is missing: $manifestPath" }
+                }
+                foreach ($umdPath in @(
+                    (Join-Path $env:SystemRoot 'System32\elish_d3d11umd.dll'),
+                    (Join-Path $env:SystemRoot 'System32\elish_d3d11umd_x64.dll'),
+                    (Join-Path $env:SystemRoot 'SysWOW64\elish_d3d11umd_x86.dll')
+                )) {
+                    if (-not (Test-Path -LiteralPath $umdPath -PathType Leaf)) { throw "D3D11 UMD is missing: $umdPath" }
+                }
+                Set-ElishRegistryMultiString $adapterRegPath 'UserModeDriverName' $nativeUmd
+                Set-ElishRegistryMultiString $adapterRegPath 'UserModeDriverNameX64' $x64Umd
+                Set-ElishRegistryMultiString $adapterRegPath 'UserModeDriverNameWow' $x86Umd
+                Set-ElishRegistryMultiString $adapterRegPath 'InstalledDisplayDrivers' @('elish_d3d11umd', 'elish_d3d12umd')
+                New-ItemProperty -LiteralPath $adapterRegPath -Name 'UserModeDriverNameD3D12' -Value 'elish_d3d12umd.dll' -PropertyType String -Force -ErrorAction Stop | Out-Null
+                $d3d12Readback = Get-ItemProperty -LiteralPath $adapterRegPath -Name 'UserModeDriverNameD3D12' -ErrorAction Stop
+                if ($d3d12Readback.UserModeDriverNameD3D12 -ne 'elish_d3d12umd.dll') { throw 'D3D12 UMD registry verification failed.' }
+                Set-ElishRegistryMultiString $adapterRegPath 'VulkanDriverName' $nativeVk
+                Set-ElishRegistryMultiString $adapterRegPath 'VulkanDriverNameWow' $x86Vk
+                # Elish Zink/Turnip OpenGL 4.6 WGL ICD (ARM64 + x86 WOW64). dxgkrnl caches
+                # OpenGL adapter info at adapter start, so changes take effect after reboot.
+                $oglDll64 = Join-Path $env:SystemRoot 'System32\elish_a650_ogl.dll'
+                $oglDll32 = Join-Path $env:SystemRoot 'SysWOW64\elish_a650_ogl_x86.dll'
+                foreach ($regTarget in @($adapterRegPath)) {
+                    if (Test-Path -LiteralPath $oglDll64 -PathType Leaf) {
+                        New-ItemProperty -LiteralPath $regTarget -Name 'OpenGLDriverName' -Value 'elish_a650_ogl.dll' -PropertyType String -Force -ErrorAction Stop | Out-Null
+                        New-ItemProperty -LiteralPath $regTarget -Name 'OpenGLFlags' -Value 3 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+                        New-ItemProperty -LiteralPath $regTarget -Name 'OpenGLVersion' -Value 0x00001000 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+                    } else {
+                        foreach ($legacyName in @('OpenGLDriverName', 'OpenGLFlags', 'OpenGLVersion')) {
+                            Remove-ItemProperty -LiteralPath $regTarget -Name $legacyName -ErrorAction SilentlyContinue
+                        }
+                    }
+                    if (Test-Path -LiteralPath $oglDll32 -PathType Leaf) {
+                        New-ItemProperty -LiteralPath $regTarget -Name 'OpenGLDriverNameWoW' -Value 'elish_a650_ogl_x86.dll' -PropertyType String -Force -ErrorAction Stop | Out-Null
+                        New-ItemProperty -LiteralPath $regTarget -Name 'OpenGLFlagsWoW' -Value 3 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+                        New-ItemProperty -LiteralPath $regTarget -Name 'OpenGLVersionWoW' -Value 0x00001000 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+                    } else {
+                        foreach ($legacyName in @('OpenGLDriverNameWoW', 'OpenGLFlagsWoW', 'OpenGLVersionWoW')) {
+                            Remove-ItemProperty -LiteralPath $regTarget -Name $legacyName -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+                $registeredAdapterKeys++
+                Write-Host "  -> D3D11 and D3D12 UMDs and Vulkan ICD registered for $($gpuPnpEntry.InstanceId) on $adapterRegPath" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not write optional adapter PnP values for $($gpuPnpEntry.InstanceId) ($adapterRegPath): $($_.Exception.Message). INF UMD registration and global Vulkan loader entries will remain active."
+            }
+        }
+        # Keep the legacy global OpenGLDrivers registration and the per-adapter Control\Video
+        # mirror in sync with the Display class key so the ICD is discoverable at boot.
+        if (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\elish_a650_ogl.dll') -PathType Leaf) {
+            $oglRegRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers'
+            if (-not (Test-Path -LiteralPath $oglRegRoot)) { New-Item -Path $oglRegRoot -Force | Out-Null }
+            $oglRegKey = Join-Path $oglRegRoot 'elish_a650_ogl'
+            if (-not (Test-Path -LiteralPath $oglRegKey)) { New-Item -Path $oglRegKey -Force | Out-Null }
+            Set-Item -LiteralPath $oglRegKey -Value 'elish_a650_ogl.dll'
+            New-ItemProperty -LiteralPath $oglRegKey -Name 'DLL' -Value 'elish_a650_ogl.dll' -PropertyType String -Force | Out-Null
+            New-ItemProperty -LiteralPath $oglRegKey -Name 'DriverVersion' -Value 0x00010000 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -LiteralPath $oglRegKey -Name 'Flags' -Value 3 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -LiteralPath $oglRegKey -Name 'Version' -Value 0x00001000 -PropertyType DWord -Force | Out-Null
+            $videoRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Video'
+            if (Test-Path -LiteralPath $videoRoot) {
+                Get-ChildItem -LiteralPath $videoRoot -ErrorAction SilentlyContinue | ForEach-Object {
+                    Get-ChildItem -LiteralPath $_.PSPath -ErrorAction SilentlyContinue | ForEach-Object {
+                        $vp = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+                        if ($vp -and ($vp.DriverDesc -match 'Adreno|Elish' -or $vp.ProviderName -match 'Elish|Xiaomi')) {
+                            New-ItemProperty -LiteralPath $_.PSPath -Name 'OpenGLDriverName' -Value 'elish_a650_ogl.dll' -PropertyType String -Force | Out-Null
+                            New-ItemProperty -LiteralPath $_.PSPath -Name 'OpenGLFlags' -Value 3 -PropertyType DWord -Force | Out-Null
+                            New-ItemProperty -LiteralPath $_.PSPath -Name 'OpenGLVersion' -Value 0x00001000 -PropertyType DWord -Force | Out-Null
+                            if (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'SysWOW64\elish_a650_ogl_x86.dll') -PathType Leaf) {
+                                New-ItemProperty -LiteralPath $_.PSPath -Name 'OpenGLDriverNameWoW' -Value 'elish_a650_ogl_x86.dll' -PropertyType String -Force | Out-Null
+                                New-ItemProperty -LiteralPath $_.PSPath -Name 'OpenGLFlagsWoW' -Value 3 -PropertyType DWord -Force | Out-Null
+                                New-ItemProperty -LiteralPath $_.PSPath -Name 'OpenGLVersionWoW' -Value 0x00001000 -PropertyType DWord -Force | Out-Null
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if ($registeredAdapterKeys -eq 0) {
+            Write-Warning 'No adapter Display-class key was resolved through ROOT\ELISHGPU Enum driver references. INF UMD registration and global Vulkan loader entries will remain active; rerun Install\register-vulkan-icd.ps1 after PnP binding if adapter-specific Vulkan values are needed.'
         }
 
         # Vulkan loader manifests: native ARM64 + x64 in the 64-bit hive,
@@ -663,23 +1092,23 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
             Remove-ItemProperty -Path $vk64Drivers -Name $legacyManifest -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $vk32Drivers -Name $legacyManifest -ErrorAction SilentlyContinue
         }
-        New-ItemProperty -Path $vk64Drivers -Name "C:\Windows\System32\freedreno_icd.aarch64.json" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
-        New-ItemProperty -Path $vk64Drivers -Name "C:\Windows\System32\freedreno_icd.x64.json" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
-        New-ItemProperty -Path $vk32Drivers -Name "C:\Windows\SysWOW64\freedreno_icd.x86.json" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        New-ItemProperty -Path $vk64Drivers -Name (Join-Path $env:SystemRoot 'System32\freedreno_icd.aarch64.json') -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        New-ItemProperty -Path $vk64Drivers -Name (Join-Path $env:SystemRoot 'System32\freedreno_icd.x64.json') -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        New-ItemProperty -Path $vk32Drivers -Name (Join-Path $env:SystemRoot 'SysWOW64\freedreno_icd.x86.json') -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
 
-        Write-Host "  -> DXVK D3D11 UMD + Turnip Vulkan ICD installed (ARM64/x64/x86)." -ForegroundColor Green
+        Write-Host "  -> DXVK D3D11, VKD3D D3D12 and Turnip Vulkan ICD files installed; GPU INF staged in DriverStore; global loader registration complete. Adapter-specific values are applied where available; PnP KMD binding is deferred until the final reboot." -ForegroundColor Green
     } else {
-        Write-Warning "  -> elish-rgpu KMD installation was not successful; skipped UMD/Vulkan copy and registration."
+        throw "GPU INF installation failed (exit=$gpuInstallExit). Stopping before service, registry or display changes."
     }
 
-    # 5) 清理误放的 System32\drivers\elishrgpu.sys；DriverStore 由 TrustedInstaller 保护，直接把服务 ImagePath 指向新暂存的 DriverStore 目录
-    Remove-Item "C:\Windows\System32\drivers\elishrgpu.sys" -Force -ErrorAction SilentlyContinue
-    if (Test-Path $rgpuSys) {
+    # 5) 清理误放的 System32\drivers\elishgpu.sys；DriverStore 由 TrustedInstaller 保护，直接把服务 ImagePath 指向新暂存的 DriverStore 目录
+    Remove-Item "C:\Windows\System32\drivers\elishgpu.sys" -Force -ErrorAction SilentlyContinue
+    if (Test-Path $gpuSys) {
         $stagedSys = $null
-        Get-ChildItem "C:\Windows\System32\DriverStore\FileRepository" -Directory -Filter "elishrgpu.inf_*" -ErrorAction SilentlyContinue |
+        Get-ChildItem "C:\Windows\System32\DriverStore\FileRepository" -Directory -Filter "elishgpu.inf_*" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | ForEach-Object {
                 if (-not $stagedSys) {
-                    $cand = Join-Path $_.FullName "elishrgpu.sys"
+                    $cand = Join-Path $_.FullName "elishgpu.sys"
                     if (Test-Path $cand) {
                         $candHash = (Get-FileHash $cand -Algorithm SHA256).Hash
                         if ($candHash -eq $newHash) { $stagedSys = $cand }
@@ -688,78 +1117,94 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
             }
         if ($stagedSys) {
             $newImagePath = $stagedSys -replace '^C:\\Windows\\', '\SystemRoot\'
-            $rgpuSvcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\elishrgpu"
-            if (-not (Test-Path $rgpuSvcKey)) {
+            $gpuSvcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\elishgpu"
+            $gpuServiceImagePathNow = (Get-ItemProperty -LiteralPath $gpuSvcKey -Name 'ImagePath' -ErrorAction SilentlyContinue).ImagePath
+            if ([string]::IsNullOrWhiteSpace([string]$gpuServiceImagePathNow)) {
+                # A pre-created Parameters key is not proof that AddService has materialized
+                # the service. Do not write a partial ImagePath-only service entry; the INF
+                # AddService directive will create the complete service on boot-time PnP bind.
                 $script:RebootRequired = $true
-                $script:RebootDrivers.Add("elishrgpu.sys")
-                Write-Host "  -> [首次暂存] elishrgpu 服务尚未绑定，重启后将自动加载新驱动" -ForegroundColor Yellow
+                $script:RebootDrivers.Add("elishgpu.sys")
+                Write-Host "  -> [首次暂存] GPU INF 已在 DriverStore；服务尚未由 PnP AddService 创建，最终重启时绑定并创建完整服务。" -ForegroundColor Yellow
             } elseif ($activeHash -ne $newHash -or $svcImg -ine $newImagePath) {
-                Set-ItemProperty -Path $rgpuSvcKey -Name "ImagePath" -Value $newImagePath -Type ExpandString -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $gpuSvcKey -Name "ImagePath" -Value $newImagePath -Type ExpandString -ErrorAction SilentlyContinue
                 $script:RebootRequired = $true
-                $script:RebootDrivers.Add("elishrgpu.sys")
+                $script:RebootDrivers.Add("elishgpu.sys")
                 Write-Host ("  -> [驱动映像已更新，重启后生效] {0} (SHA256={1} -> {2})" -f $newImagePath, $(if ($activeHash) { $activeHash.Substring(0,12) } else { "未知" }), $newHash.Substring(0,12)) -ForegroundColor Yellow
             } else {
                 Write-Host ("  -> [无需变更] 活动驱动映像与新包一致 ({0})" -f $newHash.Substring(0,12)) -ForegroundColor Green
             }
         } else {
-            Write-Warning ("  -> [WARN] 未在 DriverStore 中找到 SHA256={0} 的新 elishrgpu.sys" -f $newHash.Substring(0,12))
+            Write-Warning ("  -> [WARN] 未在 DriverStore 中找到 SHA256={0} 的新 elishgpu.sys" -f $newHash.Substring(0,12))
         }
     }
 
-    $rgpuParams = "HKLM:\SYSTEM\CurrentControlSet\Services\elishrgpu\Parameters"
-    if (-not (Test-Path $rgpuParams)) { New-Item -Path $rgpuParams -Force | Out-Null }
+    # Retire the old Windows driver identity only after the new elishgpu INF is selected
+    # for ROOT\ELISHGPU and the new service ImagePath points at the staged elishgpu.sys.
+    if ($gpuIdentityMigration) {
+        $newSvcImage = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\elishgpu' -Name 'ImagePath' -ErrorAction SilentlyContinue).ImagePath
+        $newInfSelected = ($activeOrigInf -ieq 'elishgpu.inf')
+        $newImageResolved = if ($newSvcImage) { $newSvcImage -replace '^\\SystemRoot\\', ($env:SystemRoot + '\') } else { $null }
+        $newImageHash = if ($newImageResolved -and (Test-Path -LiteralPath $newImageResolved -PathType Leaf)) { (Get-FileHash -LiteralPath $newImageResolved -Algorithm SHA256).Hash } else { '' }
+        $newImageActive = $newInfSelected -and $newHash -and ($newImageHash -eq $newHash)
+        if ($newImageActive) {
+            $legacyPackages = @($allOems | Where-Object { $_.Orig -ieq 'elishrgpu.inf' })
+            foreach ($legacyPackage in $legacyPackages) {
+                $legacyDelete = & pnputil.exe /delete-driver $legacyPackage.Pub /uninstall /force 2>&1
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host ("  -> [旧身份已清理] {0} ({1})" -f $legacyPackage.Pub, $legacyPackage.Orig) -ForegroundColor Green
+                } else {
+                    Write-Warning ("旧 elishrgpu 包 {0} 暂时无法删除；新 elishgpu 已绑定，稍后可清理：{1}" -f $legacyPackage.Pub, ($legacyDelete -join ' '))
+                }
+            }
+            sc.exe stop elishrgpu 2>$null | Out-Null
+            sc.exe delete elishrgpu 2>$null | Out-Null
+            Write-Host '  -> [身份迁移完成] elishgpu.inf / elishgpu.sys / elishgpu 服务已成为活动驱动；ROOT\ELISHGPU 硬件 ID 保持不变。' -ForegroundColor Green
+        } else {
+            Write-Warning ("新 elishgpu INF 尚未成为活动驱动或活动 SYS 哈希未匹配（DriverInfPath={0}）。保留旧 elishrgpu 服务/包；重启后再次运行安装脚本完成迁移。" -f $activeInf)
+        }
+    }
+
+    $gpuParams = "HKLM:\SYSTEM\CurrentControlSet\Services\elishgpu\Parameters"
+    if (-not (Test-Path $gpuParams)) { New-Item -Path $gpuParams -Force | Out-Null }
     # UmdAllow was the process whitelist of the old elishumd (Mesa) OpenAdapter gate.  The
     # current stack (elish_d3d11umd.dll, DXVK + Turnip) has no such gate: every D3D11 process
     # uses the driver.  Remove the stale value so it cannot confuse diagnostics.
-    Remove-ItemProperty -Path $rgpuParams -Name "UmdAllow" -ErrorAction SilentlyContinue
-    if (-not (Get-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -ErrorAction SilentlyContinue)) {
-        New-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -Value 0 -PropertyType DWord -Force | Out-Null
-    }
-    Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.DriverDesc -eq "Qualcomm Adreno 650 (elish)" } | ForEach-Object {
+    Remove-ItemProperty -Path $gpuParams -Name "UmdAllow" -ErrorAction SilentlyContinue
+    # DisplayOn changes only the GPU ownership switch and BasicDisplay service startup type.
+    # The Adreno INF remains staged until the installer reaches this final GPU section; no
+    # immediate /install or /scan-devices is issued. Windows applies these boot-time values
+    # during the single final reboot requested by the caller.
+    if ($StageOnly) {
+        Write-Host "  -> [仅暂存] StageOnly 不更改 DisplayEnable / BasicDisplay；不写入任何显示拓扑或模式设置。" -ForegroundColor Cyan
+    } elseif ($DisplayOn) {
+        $basicDisplayPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\BasicDisplay'
+        if (-not (Test-Path -LiteralPath $gpuParams)) {
+            New-Item -Path $gpuParams -Force -ErrorAction Stop | Out-Null
+        }
+        if (-not (Test-Path -LiteralPath $basicDisplayPath)) {
+            throw "BasicDisplay service registry key is missing: $basicDisplayPath"
         }
 
-    # Re-apply the persisted display-ownership choice after driver staging/update.
-    # Default DisplayEnable=0 is untouched; when the user explicitly selected 1,
-    # make sure BasicDisplay remains disabled for the next boot.
-    $displayMode = (Get-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -ErrorAction SilentlyContinue).DisplayEnable
-    $basicSaved = (Get-ItemProperty -Path $rgpuParams -Name "BasicDisplayStartSaved" -ErrorAction SilentlyContinue).BasicDisplayStartSaved
-    $basicRestoreUnknown = (Get-ItemProperty -Path $rgpuParams -Name "BasicDisplayStartRestoreUnknown" -ErrorAction SilentlyContinue).BasicDisplayStartRestoreUnknown
-    $gpuModeScript = Join-Path $ScrDir "elish-gpu.ps1"
-    if ($displayMode -eq 1) {
-        if ((Test-Path $rgpuSvcKey) -and (Test-Path $gpuModeScript)) {
-            try {
-                & $gpuModeScript -Action display-on
-                Write-Host "  -> [GPU Display] 已确认 DisplayEnable=1 / BasicDisplay Start=4；重启后应用。" -ForegroundColor Cyan
-            } catch {
-                Write-Warning "  -> GPU Display 配置未能自动核实：$($_.Exception.Message)"
-            }
-        } else {
-            Write-Warning "  -> DisplayEnable=1，但 elishrgpu 服务尚未创建或脚本缺失；请完成驱动安装/重启后运行 elish-gpu.ps1 display-on。"
-        }
-    } elseif (($basicSaved -eq 1 -or $basicRestoreUnknown -eq 1) -and (Test-Path $gpuModeScript) -and (Test-Path $rgpuSvcKey)) {
-        try { & $gpuModeScript -Action display-off } catch {
-            Write-Warning "  -> BasicDisplay 原始启动状态恢复失败：$($_.Exception.Message)"
-        }
-    }
-}
+        New-ItemProperty -LiteralPath $gpuParams -Name 'DisplayEnable' -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        New-ItemProperty -LiteralPath $basicDisplayPath -Name 'Start' -Value 4 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
 
-Write-Host "=== 5b. Creating ROOT\ELISH_TORCH node (if missing) & installing 12_elish-torch ===" -ForegroundColor Cyan
-$torchDev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -like "*ELISH_TORCH*" }
-if (-not $torchDev) {
-    Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class TorchDev{[StructLayout(LayoutKind.Sequential)]public struct D{public uint s;public Guid g;public uint i;public IntPtr r;}[DllImport("setupapi.dll",SetLastError=true)]public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid g,IntPtr h);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiCreateDeviceInfoW(IntPtr l,string n,ref Guid g,string d,IntPtr h,uint f,ref D o);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr l,ref D o,uint p,byte[] b,uint sz);[DllImport("setupapi.dll",SetLastError=true)]public static extern bool SetupDiCallClassInstaller(uint f,IntPtr l,ref D o);[DllImport("setupapi.dll")]public static extern bool SetupDiDestroyDeviceInfoList(IntPtr l);}'
-    $tg = [Guid]"{4d36e97d-e325-11ce-bfc1-08002be10318}"
-    $th = [TorchDev]::SetupDiCreateDeviceInfoList([ref]$tg, [IntPtr]::Zero)
-    $td = New-Object TorchDev+D; $td.s = [Runtime.InteropServices.Marshal]::SizeOf($td)
-    [void][TorchDev]::SetupDiCreateDeviceInfoW($th, "ELISH_TORCH", [ref]$tg, "Xiaomi Pad 5 Pro PM8150L Torch LED", [IntPtr]::Zero, 1, [ref]$td)
-    $tb = [Text.Encoding]::Unicode.GetBytes("ROOT\ELISH_TORCH`0`0")
-    [void][TorchDev]::SetupDiSetDeviceRegistryPropertyW($th, [ref]$td, 1, $tb, $tb.Length)
-    [void][TorchDev]::SetupDiCallClassInstaller(0x19, $th, [ref]$td)
-    [void][TorchDev]::SetupDiDestroyDeviceInfoList($th)
-}
-$torchInf = Get-ChildItem $DrvDir -Filter "elish-torch.inf" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-if ($torchInf) {
-    Install-InfPackage -InfPath $torchInf -StageOnlyMode:$StageOnly
+        $displayEnableVerify = (Get-ItemProperty -LiteralPath $gpuParams -Name 'DisplayEnable' -ErrorAction Stop).DisplayEnable
+        $basicDisplayStartVerify = (Get-ItemProperty -LiteralPath $basicDisplayPath -Name 'Start' -ErrorAction Stop).Start
+        if ([int]$displayEnableVerify -ne 1 -or [int]$basicDisplayStartVerify -ne 4) {
+            throw "DisplayOn registry verification failed: DisplayEnable=$displayEnableVerify; BasicDisplay Start=$basicDisplayStartVerify (expected 1 / 4)."
+        }
+        Write-Host '  -> [DisplayOn] 已设置 DisplayEnable=1、BasicDisplay Start=4。未注册 CCD 登录任务，未写入显示路径、缩放、DPI、分辨率、旋转或刷新率。' -ForegroundColor Green
+    } elseif ($gpuWasPreviouslyInstalled) {
+        Write-Host "  -> [已有安装] 未指定 -DisplayOn，保持当前 DisplayEnable / BasicDisplay / 显示拓扑 / DPI 配置不变。" -ForegroundColor Cyan
+    } else {
+        if (-not (Test-Path -LiteralPath $gpuParams)) {
+            New-Item -Path $gpuParams -Force -ErrorAction Stop | Out-Null
+        }
+        New-ItemProperty -LiteralPath $gpuParams -Name 'DisplayEnable' -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        Write-Host "  -> [首次安装默认值] 已预置 DisplayEnable=0，BasicDisplay 保持系统默认；未写入显示拓扑或模式设置。" -ForegroundColor Green
+    }
+
 }
 
 Write-Host "`n============================================================" -ForegroundColor Cyan
@@ -771,7 +1216,10 @@ if ($script:RebootRequired) {
 }
 
 if ($AutoRebootSeconds -gt 0) {
-    Write-Host "`n将在 $AutoRebootSeconds 秒后自动重启；按任意键或 Ctrl+C 取消..." -ForegroundColor Cyan
+    Write-Host "`n全部驱动安装/注册阶段已结束。将在 $AutoRebootSeconds 秒后执行唯一一次计划重启；按任意键或 Ctrl+C 取消..." -ForegroundColor Cyan
+    if ($DisplayOn -and -not $StageOnly) {
+        Write-Host "显示策略：重启时使用 DisplayEnable=1 / BasicDisplay Start=4；不执行 CCD 路径切换。" -ForegroundColor Green
+    }
     $cancelled = $false
     for ($sec = $AutoRebootSeconds; $sec -gt 0; $sec--) {
         Write-Host "`r剩余 $sec 秒...   " -NoNewline -ForegroundColor Yellow
@@ -789,7 +1237,7 @@ if ($AutoRebootSeconds -gt 0) {
     if ($cancelled) {
         Write-Host "已取消自动重启。" -ForegroundColor Green
     } else {
-        Write-Host "正在重启平板..." -ForegroundColor Yellow
+        Write-Host "安装脚本所有阶段已完成，正在执行最终计划重启..." -ForegroundColor Yellow
         Restart-Computer -Force
     }
 } elseif ($script:RebootRequired -and -not $NoRebootPrompt) {

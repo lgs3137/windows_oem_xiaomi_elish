@@ -42,7 +42,7 @@ gMemoryDescriptor[] = {
   {"Venus Reserved",  0x95000000, 0x03000000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
   {"DXE Heap",          0x98900000, 0x03300000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
   // 0x9C000000 = FB0 (16 MiB), 0x9D000000 = FB1 (16 MiB), 0x9E000000 = FB2 (16 MiB).
-  // The elishrgpu KMD flips between the three and needs FB2 to be outside OS RAM.
+  // The elishgpu KMD flips between the three and needs FB2 to be outside OS RAM.
   {"Display Reserved",  0x9C000000, 0x03000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
   {"UEFI FD",           0x9FC00000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
   {"CPU Vectors",       0x9FF8C000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},

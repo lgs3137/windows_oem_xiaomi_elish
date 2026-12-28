@@ -60,6 +60,8 @@
   <ItemGroup>
     <ClCompile Include="elishvenus.c" />
     <ClCompile Include="venus_dec.c" />
+    <ClCompile Include="venus_smmu.c" />
+    <ClCompile Include="gpu_smmu.c" />
   </ItemGroup>
   <ItemGroup>
     <MASM Include="elish_smc.asm" />
