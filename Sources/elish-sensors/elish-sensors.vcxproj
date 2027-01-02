@@ -29,6 +29,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <TreatWarningAsError>false</TreatWarningAsError>
       <WarningLevel>Level3</WarningLevel>
     </ClCompile>
@@ -44,9 +45,12 @@
     <ClCompile Include="elish_qmi_sns.c" />
     <ClCompile Include="elish_fastrpc.c" />
     <ClCompile Include="elish_hid_sns.c" />
+    <ClCompile Include="lid\elish_lid.c" />
     <ClCompile Include="elish_sensors_main.c" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="elish_sensors.h" />
+    <ClInclude Include="lid\elish_lid.h" />
     <Masm Include="elish_smc.asm" />
   </ItemGroup>
   <ItemGroup>

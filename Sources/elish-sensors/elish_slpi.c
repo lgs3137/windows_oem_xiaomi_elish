@@ -439,8 +439,20 @@ static BOOLEAN rpmh_rails(u32 level)
     }
     elish_wr32(g_rsc, RSC_IRQ_CLEAR, 1u);
     elish_wr32(g_rsc, RSC_TCS(0) + TCS_CONTROL, elish_rd32(g_rsc, RSC_TCS(0) + TCS_CONTROL) & ~(TCS_TRIGGER | TCS_ACTIVE_MODE));
+    /* Retire our two completed commands before making AMC0 available to
+     * qcpep. A stale WAIT mask blocks all HLOS RPMh reads on this target. */
+    if (done && (elish_rd32(g_rsc, RSC_TCS(0) + TCS_STATUS) & 1u) &&
+        elish_rd32(g_rsc, RSC_TCS(0) + TCS_ENABLED) == 3u &&
+        elish_rd32(g_rsc, RSC_TCS(0) + TCS_WAIT_FOR_DONE) == 3u &&
+        elish_rd32(g_rsc, RSC_TCS(0) + TCS_COMMAND(0) + 4) == addrs[0] &&
+        elish_rd32(g_rsc, RSC_TCS(0) + TCS_COMMAND(1) + 4) == addrs[1]) {
+        elish_wr32(g_rsc, RSC_TCS(0) + TCS_WAIT_FOR_DONE, 0);
+        elish_dsb();
+    }
     elish_wr32(g_rsc, RSC_TCS(0) + TCS_ENABLED, 0);
-    elish_log("slpi: rpmh rails level=%u done=%u\n", level, done);
+    elish_dsb();
+    elish_log("slpi: rpmh rails level=%u done=%u wait=%x\n", level, done,
+              elish_rd32(g_rsc, RSC_TCS(0) + TCS_WAIT_FOR_DONE));
     return done != 0;
 }
 

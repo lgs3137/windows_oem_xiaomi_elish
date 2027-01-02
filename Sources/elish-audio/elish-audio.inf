@@ -11,9 +11,37 @@ PnpLockdown=1
 1=%Disk%,,,""
 
 [SourceDisksFiles]
+adsp.b02 = 1,"firmware"
+adsp.b03 = 1,"firmware"
+adsp.b04 = 1,"firmware"
+adsp.b05 = 1,"firmware"
+adsp.b06 = 1,"firmware"
+adsp.b07 = 1,"firmware"
+adsp.b08 = 1,"firmware"
+adsp.b09 = 1,"firmware"
+adsp.b10 = 1,"firmware"
+adsp.b11 = 1,"firmware"
+adsp.b12 = 1,"firmware"
+adsp.b13 = 1,"firmware"
+adsp.b14 = 1,"firmware"
+adsp.b15 = 1,"firmware"
+adsp.b16 = 1,"firmware"
+adsp.b17 = 1,"firmware"
+adsp.b18 = 1,"firmware"
+adsp.mdt = 1,"firmware"
+cs35l41-dsp1-spk-prot-blh.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-bll.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-brh.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-brl.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-tlh.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-tll.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-trh.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot-trl.bin = 1,"firmware"
+cs35l41-dsp1-spk-prot.wmfw = 1,"firmware"
 elish-audio.sys=1
 
 [DestinationDirs]
+ElishFirmware1 = 12,"elish-audio"
 DefaultDestDir=12
 
 [Manufacturer]
@@ -25,7 +53,7 @@ DefaultDestDir=12
 [ElishAudio_Install]
 Include=ks.inf,wdmaudio.inf
 Needs=KS.Registration,WDMAUDIO.Registration
-CopyFiles=ElishAudio_CopyFiles
+CopyFiles=ElishAudio_CopyFiles,ElishFirmware1
 AddReg=ElishAudio_AddReg
 
 [ElishAudio_Install.Interfaces]
@@ -107,3 +135,32 @@ KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSNAME_Topology="Topology"
 KSNAME_WaveCap="WaveCap"
 KSNAME_TopoCap="TopologyCap"
+
+[ElishFirmware1]
+adsp.b02
+adsp.b03
+adsp.b04
+adsp.b05
+adsp.b06
+adsp.b07
+adsp.b08
+adsp.b09
+adsp.b10
+adsp.b11
+adsp.b12
+adsp.b13
+adsp.b14
+adsp.b15
+adsp.b16
+adsp.b17
+adsp.b18
+adsp.mdt
+cs35l41-dsp1-spk-prot-blh.bin
+cs35l41-dsp1-spk-prot-bll.bin
+cs35l41-dsp1-spk-prot-brh.bin
+cs35l41-dsp1-spk-prot-brl.bin
+cs35l41-dsp1-spk-prot-tlh.bin
+cs35l41-dsp1-spk-prot-tll.bin
+cs35l41-dsp1-spk-prot-trh.bin
+cs35l41-dsp1-spk-prot-trl.bin
+cs35l41-dsp1-spk-prot.wmfw

@@ -1,0 +1,8 @@
+[Defines]
+  DEC_SPECIFICATION = 0x0001001B
+  PACKAGE_NAME = elishPkg
+  PACKAGE_GUID = 226BAE0A-772D-4FD0-9AC9-3A6D627BC832
+  PACKAGE_VERSION = 1.0
+
+[Protocols]
+  gElishBootGuardProtocolGuid = { 0x82f9a437, 0x12a1, 0x4f10, { 0xa4, 0xee, 0xc8, 0x98, 0x56, 0x87, 0x2a, 0x45 } }

@@ -1,0 +1,6 @@
+{
+  "Format": "QSEECOM MDT followed by nonempty ELF program segments in program-header order",
+  "HardwareSelection": "Explicit per-device selection: Goodix verified; FPC1540 awaits hardware validation",
+  "VendorSecurityPatch": "2025-04-01",
+  "VendorMetadataSource": "vendor_a build.prop ro.vendor.build.security_patch; image SHA256 42f3130e7309b2ba456f51142e33cffa989e1f72c7594326b66094764ee95fd1"
+}

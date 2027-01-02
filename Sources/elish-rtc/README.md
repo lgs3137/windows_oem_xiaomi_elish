@@ -11,7 +11,7 @@
 - **配合 UEFI**：也可配合 `Mu-Silicium` 中的 `ElishClockDxe` 在 UEFI 启动阶段同步日期。
 
 ## 3. 编译与安装
-`Install\build-all.ps1` 会自动编译并签名输出到 `Platform\Drivers\15_elish-rtc\elish-rtc.sys`，`Install\install-all.ps1` 会自动复制并注册为 `start= system` 内核服务。
+`build-all.ps1` 会自动编译并签名输出到 `Platform\Drivers\elish-rtc\elish-rtc.sys`，`install-all.ps1` 会自动复制并注册为 `start= system` 内核服务。
 
 单独编译：
 ```powershell

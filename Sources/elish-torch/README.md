@@ -46,7 +46,7 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Sources\elish-torch; 
 ```
 
 ## 7. 平板端远程安装示例
-若设备管理器尚未创建 `ROOT\ELISH_TORCH` 节点，请优先运行 `Install\install-all.ps1`；若节点已存在，可直接执行：
+若设备管理器尚未创建 `ROOT\ELISH_TORCH` 节点，请优先运行 `install-all.ps1`；若节点已存在，可直接执行：
 ```powershell
 pnputil /add-driver "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Sources\elish-torch\ARM64\Release\elish-torch\elish-torch.inf" /install
 ```

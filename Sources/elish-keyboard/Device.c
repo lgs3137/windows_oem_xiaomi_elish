@@ -1,27 +1,8 @@
-/*++
-
-Module Name:
-
-    device.c - Xiaomi Pad 5 Pro (elish) Magnetic Keyboard USB/HID Filter Driver
-
-Abstract:
-
-    Windows ARM64 port of the Linux hid-xiaomi-elish.c MCU keepalive logic:
-    - Matches USB\VID_3206&PID_3FFC&MI_00..MI_03 (with Selective Suspend disabled in INF)
-    - On MI_02 (MCU Command Interface) and MI_03 (MCU Notify Interface), captures
-      the Interrupt IN/OUT pipe handles from SELECT_CONFIGURATION/SELECT_INTERFACE
-      and keeps Interrupt IN reads active (matching Linux hid_hw_open).
-    - On MI_02, sends the 32-byte MCU keepalive/query packet on Interrupt OUT (EP 0x04)
-      every 3000 ms while in D0 to prevent the MCU's ~6.65s watchdog disconnect.
-
-Environment:
-
-    Kernel-mode Driver Framework
-
---*/
-
 #include "driver.h"
 #include "device.tmh"
+#include "keyboard_reset.h"
+
+static volatile LONG ElishKeyboardResetActive;
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text (PAGE, ElishKeyboardCreateDevice)
@@ -66,12 +47,52 @@ ElishConfigureKeyboardGpio(
     )
 {
     ULONG lpi9_pre = ElishReadPhys32(0x033C9000ull);
-    if (lpi9_pre != 0xFFFFFFFFul && (lpi9_pre & 3ul) != 3ul) {
+    if (lpi9_pre != 0xFFFFFFFFul && lpi9_pre != 0xDEADBEEFul && (lpi9_pre & 3ul) != 3ul) {
         ElishWritePhys32(0x033C9000ull, (lpi9_pre & ~3ul) | 3ul);
     }
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
                "elish-keyboard: ready lpi9=%08lX->%08lX\n",
                lpi9_pre, ElishReadPhys32(0x033C9000ull));
+}
+
+static const GUID ElishKeyboardDisplaySetting =
+    {0x6fe69556,0x704a,0x47a0,{0x8f,0x24,0xc2,0x8d,0x93,0x6f,0xda,0x47}};
+
+static NTSTATUS
+ElishKeyboardDisplayChanged(LPCGUID Setting, PVOID Value, ULONG Bytes, PVOID Context)
+{
+    WDFDEVICE device = (WDFDEVICE)Context;
+    PDEVICE_CONTEXT pDevice = DeviceGetContext(device);
+    UNREFERENCED_PARAMETER(Setting);
+    if (Value && Bytes == sizeof(ULONG)) {
+        BOOLEAN off = *(ULONG *)Value == 0;
+        InterlockedExchange(&pDevice->DisplayOff, off);
+        if (off) {
+            InterlockedExchange(&pDevice->DisplayWasOff, 1);
+            InterlockedExchange64(&pDevice->ResetDue, 0);
+            /* Do not send periodic MCU queries through S0 standby. */
+            WdfTimerStop(pDevice->KeepAliveTimer, FALSE);
+        } else {
+            if (pDevice->IsCommandInterface &&
+                InterlockedExchange(&pDevice->DisplayWasOff, 0))
+                InterlockedExchange64(&pDevice->ResetDue,
+                    (LONG64)KeQueryInterruptTime() + 30000000ll);
+            InterlockedExchange(&pDevice->RefreshGpio, 1);
+            InterlockedExchange(&pDevice->InReadFailures, 0);
+            if (InterlockedCompareExchange(&pDevice->InD0, 0, 0))
+                WdfTimerStart(pDevice->KeepAliveTimer, WDF_REL_TIMEOUT_IN_MS(50));
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+VOID ElishKeyboardDeviceCleanup(WDFOBJECT Object)
+{
+    PDEVICE_CONTEXT pDevice = DeviceGetContext(Object);
+    if (pDevice->DisplayRegistration) {
+        PoUnregisterPowerSettingCallback(pDevice->DisplayRegistration);
+        pDevice->DisplayRegistration = NULL;
+    }
 }
 
 static VOID
@@ -130,6 +151,7 @@ ElishSubmitInRead(
 
     if (!target ||
         !InterlockedCompareExchange(&pDevice->InD0, 1, 1) ||
+        InterlockedCompareExchange(&pDevice->DisplayOff, 0, 0) ||
         !pDevice->InReadRequest ||
         !pDevice->InUrbMemory) {
         return;
@@ -204,13 +226,22 @@ ElishInReadCompletion(
     InterlockedExchange(&pDevice->InReadPending, 0);
 
     if (NT_SUCCESS(status)) {
-        if (InterlockedCompareExchange(&pDevice->InD0, 1, 1)) {
+        InterlockedExchange(&pDevice->InReadFailures, 0);
+        if (InterlockedCompareExchange(&pDevice->InD0, 1, 1) && !pDevice->DisplayOff) {
             ElishSubmitInRead(device);
         }
     } else if (status != STATUS_CANCELLED) {
         DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
                    "elish-keyboard: IN read isCmd=%d err=0x%08lX\n",
                    pDevice->IsCommandInterface, status);
+    }
+    /* MI_03 needs the same retry path as MI_02. Resume-time cancellation
+     * or NOT_READY must not leave its notification pipe permanently idle. */
+    if (!NT_SUCCESS(status) && pDevice->KeepAliveTimer &&
+        InterlockedCompareExchange(&pDevice->InD0, 0, 0) && !pDevice->DisplayOff) {
+        LONG failures = InterlockedIncrement(&pDevice->InReadFailures);
+        WdfTimerStart(pDevice->KeepAliveTimer,
+                      WDF_REL_TIMEOUT_IN_MS(failures <= 8 ? 250 : 3000));
     }
 }
 
@@ -242,6 +273,7 @@ ElishKeyboardCreateDevice(
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnpPowerCallbacks);
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttributes, DEVICE_CONTEXT);
+    deviceAttributes.EvtCleanupCallback = ElishKeyboardDeviceCleanup;
     status = WdfDeviceCreate(&DeviceInit, &deviceAttributes, &device);
     if (!NT_SUCCESS(status)) {
         DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: WdfDeviceCreate failed 0x%08lX\n", status);
@@ -274,7 +306,7 @@ ElishKeyboardCreateDevice(
         }
     }
 
-    if (isCmd) {
+    if (isCmd || isNotify) {
         static const UCHAR query[8] = { 0x4E, 0x31, 0x80, 0x38, 0xA1, 0x01, 0x01, 0xDA };
         RtlCopyMemory(pDevice->QueryBuffer, query, sizeof(query));
 
@@ -310,6 +342,11 @@ ElishKeyboardCreateDevice(
 
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
                "elish-keyboard: AddDevice ok isCmd=%d isNotify=%d\n", isCmd, isNotify);
+    if (isCmd || isNotify) {
+        status = PoRegisterPowerSettingCallback(WdfDeviceWdmGetDeviceObject(device),
+                    &ElishKeyboardDisplaySetting, ElishKeyboardDisplayChanged,
+                    device, &pDevice->DisplayRegistration);
+    }
     return status;
 }
 
@@ -325,11 +362,10 @@ ElishKeyboardEvtDeviceD0Entry(
     InterlockedExchange(&pDevice->InD0, 1);
 
     if (pDevice->IsCommandInterface || pDevice->IsNotifyInterface) {
-        ElishSubmitInRead(Device);
-    }
-    if (pDevice->IsCommandInterface) {
-        ElishConfigureKeyboardGpio();
-        if (pDevice->KeepAliveTimer) {
+        InterlockedExchange(&pDevice->RefreshGpio, 1);
+        InterlockedExchange(&pDevice->InReadFailures, 0);
+        /* Defer USB I/O until the lower stack has completed D0 entry. */
+        if (pDevice->KeepAliveTimer && !pDevice->DisplayOff) {
             WdfTimerStart(pDevice->KeepAliveTimer, WDF_REL_TIMEOUT_IN_MS(50));
         }
     }
@@ -347,12 +383,12 @@ ElishKeyboardEvtDeviceD0Exit(
 
     InterlockedExchange(&pDevice->InD0, 0);
 
-    if (pDevice->IsCommandInterface) {
+    if (pDevice->IsCommandInterface || pDevice->IsNotifyInterface) {
         if (pDevice->KeepAliveTimer) {
             WdfTimerStop(pDevice->KeepAliveTimer, TRUE);
         }
     }
-    if (pDevice->IsCommandInterface && pDevice->KeepAliveWorkItem) {
+    if (pDevice->KeepAliveWorkItem) {
         WdfWorkItemFlush(pDevice->KeepAliveWorkItem);
     }
     if (pDevice->InReadRequest && InterlockedCompareExchange(&pDevice->InReadPending, 1, 1)) {
@@ -369,7 +405,7 @@ ElishKeyboardKeepAliveTimer(
     WDFDEVICE device = (WDFDEVICE)WdfTimerGetParentObject(Timer);
     PDEVICE_CONTEXT pDevice = DeviceGetContext(device);
 
-    if (pDevice->IsCommandInterface && pDevice->KeepAliveWorkItem &&
+    if (pDevice->KeepAliveWorkItem && !pDevice->DisplayOff &&
         InterlockedCompareExchange(&pDevice->InD0, 1, 1)) {
         WdfWorkItemEnqueue(pDevice->KeepAliveWorkItem);
     }
@@ -389,13 +425,31 @@ ElishKeyboardKeepAliveWorkItem(
     USBD_PIPE_HANDLE pipe;
     NTSTATUS status;
 
-    if (!target || !pDevice->IsCommandInterface || !InterlockedCompareExchange(&pDevice->InD0, 1, 1)) {
+    if (!target || pDevice->DisplayOff || !InterlockedCompareExchange(&pDevice->InD0, 1, 1)) {
         return;
     }
+    if (pDevice->IsCommandInterface) {
+        LONG64 due = InterlockedCompareExchange64(&pDevice->ResetDue, 0, 0);
+        if (due && (LONG64)KeQueryInterruptTime() >= due &&
+            InterlockedCompareExchange64(&pDevice->ResetDue, 0, due) == due &&
+            InterlockedCompareExchange(&ElishKeyboardResetActive, 1, 0) == 0) {
+            status = ElishKeyboardResetMcu();
+            ElishKeyboardTrace(L"reset.result", (ULONG)status);
+            DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+                "elish-keyboard: resume MCU reset status=%08lX\n", status);
+            InterlockedExchange(&ElishKeyboardResetActive, 0);
+            /* Reset can disconnect this instance. PnP may be waiting for
+             * this work item: never send synchronous USB I/O after reset. */
+            return;
+        }
+    }
+    if (InterlockedExchange(&pDevice->RefreshGpio, 0) && pDevice->IsCommandInterface)
+        ElishConfigureKeyboardGpio();
 
     if (InterlockedCompareExchange(&pDevice->InReadPending, 0, 0) == 0) {
         ElishSubmitInRead(device);
     }
+    if (!pDevice->IsCommandInterface || pDevice->DisplayOff || !pDevice->InD0) return;
 
     pipe = (USBD_PIPE_HANDLE)InterlockedCompareExchangePointer((PVOID *)&pDevice->OutPipeHandle, NULL, NULL);
     if (!pipe) {
@@ -503,9 +557,8 @@ OnRequestCompletionRoutine(
             DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
                        "elish-keyboard: SELECT_CFG isCmd=%d out=%p in=%p\n",
                        pDevice->IsCommandInterface, pDevice->OutPipeHandle, pDevice->InPipeHandle);
-            if (InterlockedCompareExchange(&pDevice->InD0, 1, 1)) {
-                ElishSubmitInRead(device);
-                if (pDevice->IsCommandInterface && pDevice->KeepAliveTimer && pDevice->OutPipeHandle) {
+            if (InterlockedCompareExchange(&pDevice->InD0, 1, 1) && !pDevice->DisplayOff) {
+                if (pDevice->KeepAliveTimer) {
                     WdfTimerStart(pDevice->KeepAliveTimer, WDF_REL_TIMEOUT_IN_MS(50));
                 }
             }

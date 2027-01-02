@@ -1,0 +1,398 @@
+{
+  "validated_sections": {
+    "qcgpio/qcgpio.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "0e7a6f306ca503abb4a96063d67ad3d2cab228d48d8ee0066ebf6443ab4fd222"
+      ],
+      [
+        "2e72646174610000",
+        28672,
+        "fcbea5210910f63ef3557ac2661068aabc36d08d8411aeffbaef1280a9b6736e"
+      ],
+      [
+        "2e64617461000000",
+        32768,
+        "cfdf2db86585f1dfac5431eca606bc99841aa43d1c361e4de833fd747daa183d"
+      ],
+      [
+        "2e70646174610000",
+        40960,
+        "618cae3619ccad6463cb902e8347458ab50f6ed500a7e7c68cf48e9e75e47565"
+      ],
+      [
+        "5041474500000000",
+        45056,
+        "8275d1bab35cf1dd37b06902875b0658f59504ae55fe288761a9ce0c049a26f5"
+      ],
+      [
+        "494e495400000000",
+        49152,
+        "ea5f1bd9e5e07baed76bc1a9c09b4e6cc6981db5d6f9ff09871c3d2a9817237e"
+      ],
+      [
+        "2e72737263000000",
+        53248,
+        "e09f4e5951a02b5e909491e660d231ab9671ceecb3a9ae508213ef75fadafe02"
+      ],
+      [
+        "2e72656c6f630000",
+        57344,
+        "20c9ff9eb9b19313aefc851e672fcca02271ba635300ce19870b9484322a9618"
+      ]
+    ],
+    "qci2c/qci2c8250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "a3d3704c3e66d908aa7f773ae12325b245ade431d5b24a37bf1e34cd4b087f59"
+      ],
+      [
+        "2e72646174610000",
+        57344,
+        "493ccd5a7d8198256ca240cd2d33304aeeab82cff9938a9e4b9669df564dac5e"
+      ],
+      [
+        "2e64617461000000",
+        61440,
+        "e6a16296fac5c209534681c5044ad5c475faa8529e1728ee07679d64136f2a35"
+      ],
+      [
+        "2e70646174610000",
+        65536,
+        "f1129516b6b2c9342796b66e90fb697888ea369fa7689d2ddc5fb53c5a31515e"
+      ],
+      [
+        "5041474500000000",
+        69632,
+        "2125d4dd238766cd0efd72bbbc06e83eb1859d8e281c8a77986e5d3f929f9c11"
+      ],
+      [
+        "494e495400000000",
+        73728,
+        "1d61042ff553cc8b338f4bcc09bd13388098bceffbcee1f2a1267eba08ff17b8"
+      ],
+      [
+        "2e72737263000000",
+        77824,
+        "7bbec864aeffa80921ef1cb9356f42038590786caf3859cd783401b607f6d95d"
+      ],
+      [
+        "2e72656c6f630000",
+        81920,
+        "eac4f6d8d6fa10c6d1a51f7b2b987b4d2e8b57d861c87422cd8472bb2390fc53"
+      ]
+    ],
+    "qcpil/qcpil8250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "0f119e82de546ec9ae2d25bc4fb3176529b6bcc491d615695cba8dae3842e610"
+      ],
+      [
+        "2e72646174610000",
+        118784,
+        "f3cfe4b3ff961ff58ef42d6d730331c4557b52359191ef3bfbc9aa05f3722379"
+      ],
+      [
+        "2e64617461000000",
+        126976,
+        "aa6c76ef3e9f6c89da9e119fa71a4956b7f88ec6618e97a58df0c1e7e0f52c09"
+      ],
+      [
+        "2e70646174610000",
+        147456,
+        "fc84a6d23861997838e12b8449202de08a541de19f3a45c67977e83294fe3e34"
+      ],
+      [
+        "5041474500000000",
+        151552,
+        "ba9c1a0e6fd4b0175699d61ebdd8286d1126d389a155edf341ab6527c15a9265"
+      ],
+      [
+        "494e495400000000",
+        188416,
+        "9915a4199cb5ce295f3950df84f169791203ae6e9c1c9ba653e564868f245011"
+      ],
+      [
+        "2e72737263000000",
+        192512,
+        "c633f240e1b1fb3dc38c281877edd71d770afd5bcb87604c3d1d9627df07bb65"
+      ],
+      [
+        "2e72656c6f630000",
+        196608,
+        "e17bb83830fa42f2e3687ada34a761d2a0579caa9f21d69d0244bb5cb47f982b"
+      ]
+    ],
+    "qcsmmu-gpu/qcsmmu8250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "e69b1418c92fc57e770442ca8395f556d38af68f63a3fa0ee9d99061ddcc649f"
+      ],
+      [
+        "2e72646174610000",
+        266240,
+        "626de66e5a454da6c91de66f7e0edc050a4766bc513246b7ef03da210b091cd5"
+      ],
+      [
+        "2e64617461000000",
+        282624,
+        "10e743933f66d8f27013d3d808d46226363e6ccb5a8d88d76d5edda69fc667b6"
+      ],
+      [
+        "2e70646174610000",
+        299008,
+        "2c902247f5c6d351991d5ec60cbf82d6f5c557ed21370481c8668a5195e76c06"
+      ],
+      [
+        "5041474500000000",
+        303104,
+        "cc903a3af9ec1bfcf7ba21db5fcbe2ff1e7a99b2407108db5458977f7618ac3b"
+      ],
+      [
+        "494e495400000000",
+        307200,
+        "6fa084be255ec56a9ed590ca0290f6ba6f762841ee520c4e8cf51d577bfb5906"
+      ],
+      [
+        "2e72737263000000",
+        311296,
+        "1d95c0f20f7f8fa858d00ae3761c51268130beb7438621e329c87ab281dc9402"
+      ],
+      [
+        "2e72656c6f630000",
+        315392,
+        "b8a7761d3369dfde49df0168ae86b78b14c7a886ce1f5ae1e6b5ff41c4d83b02"
+      ]
+    ],
+    "qcsmmu-gpu/qcsmmurs38250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "68343f6c647cc7fe1c2b694350cf4c057c5c73335245ec503d42e2d6204a3585"
+      ],
+      [
+        "2e72646174610000",
+        217088,
+        "6a8a96eda38cbc3fb56a84da0978d800d859b6222b49fe488b033fb42a99e198"
+      ],
+      [
+        "2e64617461000000",
+        229376,
+        "a9fc37365afba362b8f60e4ff3e71ae489fa4d9c118bc78359b17ce99dd14c90"
+      ],
+      [
+        "2e70646174610000",
+        245760,
+        "446533df9b87de143c659faa7f8945848a88c78ec77d0c2187e50c6bc7722786"
+      ],
+      [
+        "5041474500000000",
+        249856,
+        "1591795806793e457eaa1b9cf0c81631b0c94f0cb9c8741774b834e5cd4524e4"
+      ],
+      [
+        "494e495400000000",
+        253952,
+        "557e201de140579e483cdba7eaf4b3b02a686ea2c364664edf8c240877a63000"
+      ],
+      [
+        "2e72737263000000",
+        258048,
+        "d0e2b32e1a6e31a876672d99508fee57981cc278298c539468cbc7ba52205ce8"
+      ],
+      [
+        "2e72656c6f630000",
+        262144,
+        "ec47a5dfbcfabe8962f1e3f87d0811ff487628ce8ea02bff74787b1b73f1342a"
+      ]
+    ],
+    "qcsmmu-main/qcsmmu8250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "e69b1418c92fc57e770442ca8395f556d38af68f63a3fa0ee9d99061ddcc649f"
+      ],
+      [
+        "2e72646174610000",
+        266240,
+        "626de66e5a454da6c91de66f7e0edc050a4766bc513246b7ef03da210b091cd5"
+      ],
+      [
+        "2e64617461000000",
+        282624,
+        "10e743933f66d8f27013d3d808d46226363e6ccb5a8d88d76d5edda69fc667b6"
+      ],
+      [
+        "2e70646174610000",
+        299008,
+        "2c902247f5c6d351991d5ec60cbf82d6f5c557ed21370481c8668a5195e76c06"
+      ],
+      [
+        "5041474500000000",
+        303104,
+        "cc903a3af9ec1bfcf7ba21db5fcbe2ff1e7a99b2407108db5458977f7618ac3b"
+      ],
+      [
+        "494e495400000000",
+        307200,
+        "6fa084be255ec56a9ed590ca0290f6ba6f762841ee520c4e8cf51d577bfb5906"
+      ],
+      [
+        "2e72737263000000",
+        311296,
+        "1d95c0f20f7f8fa858d00ae3761c51268130beb7438621e329c87ab281dc9402"
+      ],
+      [
+        "2e72656c6f630000",
+        315392,
+        "b8a7761d3369dfde49df0168ae86b78b14c7a886ce1f5ae1e6b5ff41c4d83b02"
+      ]
+    ],
+    "qcsmmu-main/qcsmmurs38250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "68343f6c647cc7fe1c2b694350cf4c057c5c73335245ec503d42e2d6204a3585"
+      ],
+      [
+        "2e72646174610000",
+        217088,
+        "6a8a96eda38cbc3fb56a84da0978d800d859b6222b49fe488b033fb42a99e198"
+      ],
+      [
+        "2e64617461000000",
+        229376,
+        "a9fc37365afba362b8f60e4ff3e71ae489fa4d9c118bc78359b17ce99dd14c90"
+      ],
+      [
+        "2e70646174610000",
+        245760,
+        "446533df9b87de143c659faa7f8945848a88c78ec77d0c2187e50c6bc7722786"
+      ],
+      [
+        "5041474500000000",
+        249856,
+        "1591795806793e457eaa1b9cf0c81631b0c94f0cb9c8741774b834e5cd4524e4"
+      ],
+      [
+        "494e495400000000",
+        253952,
+        "557e201de140579e483cdba7eaf4b3b02a686ea2c364664edf8c240877a63000"
+      ],
+      [
+        "2e72737263000000",
+        258048,
+        "d0e2b32e1a6e31a876672d99508fee57981cc278298c539468cbc7ba52205ce8"
+      ],
+      [
+        "2e72656c6f630000",
+        262144,
+        "ec47a5dfbcfabe8962f1e3f87d0811ff487628ce8ea02bff74787b1b73f1342a"
+      ]
+    ],
+    "qcsyscache/qcsyscache8250.sys": [
+      [
+        "2e74657874000000",
+        4096,
+        "b55cdb94df38d3e19bc174a7a0b5277d43719b61a60bf3f2ca4e8444e39495a2"
+      ],
+      [
+        "2e72646174610000",
+        49152,
+        "57c5f1bd266454b8f22de2be825e530e23892e2dca27806b107b46404d78921f"
+      ],
+      [
+        "2e64617461000000",
+        53248,
+        "59651ae626d5d53fc818c950b7146f7682e33f64e6f227ceb06f0b61bf7280f4"
+      ],
+      [
+        "2e70646174610000",
+        57344,
+        "aa09a00ad96bcf7cf9bfd02a792288ec62fc06e0a3650b8b5786bd7f8abce88c"
+      ],
+      [
+        "5041474500000000",
+        61440,
+        "86d913c5128b61f44cd69091c180a8bb2ec30d6d1eb627efd77bc47448998a6f"
+      ],
+      [
+        "494e495400000000",
+        65536,
+        "08adc78106978947e4324aab6db32a22192734b491d858005b1be7ed8e1b9262"
+      ],
+      [
+        "2e72737263000000",
+        69632,
+        "57cb73f75ee1d34cc557e466f55d4f7cf71cb2bbb419a0ce4fa8faabf86f282e"
+      ],
+      [
+        "2e72656c6f630000",
+        73728,
+        "c2921d10548d695cc42357a12a9f088f6426f875ea6773e2afb4817414071747"
+      ]
+    ]
+  },
+  "vendor_sha256": {
+    "elish-npu/skel/libelish_npu_skel.so": "2ce65b557e34fb4a135dca42e837dde4912d8a376760e528dda30dd8ea95a768",
+    "elish-qcdx/vendor/libqcdx12arm64wslum.so": "5654dd76e632703a609eda2bae009c9681783aad53dcf6de188b764348cbc448",
+    "elish-qcdx/vendor/libqcdxarm64wslcompiler.so": "079b0af60fc6b8d87a017535fa6d2745b472fee3f9c0767fa557d23c0eb34b6f",
+    "elish-qcdx/vendor/qcdx11arm32um8280.dll": "64622f4a5056c4bdd8ce8c64a6a3aa4b0a56f293f9b500203f80ae0eca4e1f49",
+    "elish-qcdx/vendor/qcdx11arm64xum8280.dll": "ce7cf53e0fbc084edc67ed72a236fc4e57d3b7a23ef463613ffd126b6aafeab4",
+    "elish-qcdx/vendor/qcdx11chpeum8280.dll": "c12284738d144fa3e41ce1f0b9621afb1db235e9c9b5ba255c27b1acef101b79",
+    "elish-qcdx/vendor/qcdx11x86um8280.dll": "e46362f60d8ef08bf13cfac234806d370787045700fd3357c0b177050b11fd47",
+    "elish-qcdx/vendor/qcdx12arm32um8280.dll": "5a25452176acb77cce25c26c3a8ec5200bdc6914ae6ad227446e5e8dd98515f3",
+    "elish-qcdx/vendor/qcdx12arm64xum8280.dll": "36b40468d9c8c3467873bb889c9d3a34dfcfd4da0f73600ac88bd0ed321c8a1e",
+    "elish-qcdx/vendor/qcdx12chpeum8280.dll": "a6ee6d7b9c79cd0598201b4607bc843ca41c97da14dd0db96ae11a24f2d5f527",
+    "elish-qcdx/vendor/qcdx12x86um8280.dll": "15c2071c05656d7c54547694a689f67520beb51315246de8615bb3cfcd31bdbe",
+    "elish-qcdx/vendor/qcdxarm32compiler8280.dll": "39783505cf7f31c60eca9102e549dba9af5605aa9200a57ed4a6e6776585c426",
+    "elish-qcdx/vendor/qcdxarm64xcompiler8280.dll": "0bce4d71889d287468288231b30737d8e3c0c5c742bd7560990f38dd6c84d67b",
+    "elish-qcdx/vendor/qcdxchpecompiler8280.dll": "ada5751a9fbb79e05d23899200a6dd5065f45cbd06a800a6d5c6cc86cc4317a4",
+    "elish-qcdx/vendor/qcdxkm8280.sys": "a031440a7e83b90741374a46e1968c79da8f788b0e356b405c62ef3d03a2d01a",
+    "elish-qcdx/vendor/qcdxkmbase8280.bin": "64feb51cb2994e94360921a40eb390e20a7cd6398d84babf2e57ed093ebe567e",
+    "elish-qcdx/vendor/qcdxkmbase8280_54.bin": "ee500dc02f650f07d09d87adc3192d556c023b27523c46553e75a89ad5bf2a5c",
+    "elish-qcdx/vendor/qcdxkmbase8280_75.bin": "2818a9c598c0a97ecaca56ef1b6e46a5516330980a1f3e934ad787e9eed05e40",
+    "elish-qcdx/vendor/qcdxkmext8280_QRD.bin": "32f0061bd6628440ed1a2ca8b782c82a4cb3936cd19ad824a7c6c8e184ab4ef6",
+    "elish-qcdx/vendor/qcdxsdarm32.dll": "3fae3202b172534685feca4a6f57df201cc96d25e6225d00d175bd4b1e55c726",
+    "elish-qcdx/vendor/qcdxsdarm64x.dll": "28da542b391c6079c242c5e73b2f663d1191195ce0d53e0842936fbf625d95e1",
+    "elish-qcdx/vendor/qcdxsdchpe.dll": "4c4802a3a5cd39340781354e7997ce3f1406173ff68996d5f21a9d52dfdb8b9b",
+    "elish-qcdx/vendor/qcdxsdx86.dll": "5cc5f2721dfe3e4b7ae4ea28f9ad6599a1b3e6085c7c03b644eb6815c4605e0a",
+    "elish-qcdx/vendor/qcdxx86compiler8280.dll": "ada5751a9fbb79e05d23899200a6dd5065f45cbd06a800a6d5c6cc86cc4317a4",
+    "elish-qcdx/vendor/qchdcpumd8280.dll": "ebe461a2eb5ebfe53da83e0af371cb80117083c2aa71f9d579ba2a07b42d1910",
+    "elish-qcdx/vendor/qcvidencarm64xmfth2648280.dll": "b20769468572a89a28cdc3e1103123a6d6dc986d10cbd44c93998cd6b0b829bd",
+    "elish-qcdx/vendor/qcvidencarm64xmfthevc8280.dll": "c23a0b5172d22ea8266f24ef6ec6952e1358451c289843e64da8e3a168c28aba",
+    "elish-qcdx/vendor/qcvidencarm64xum8280.dll": "25055a33f35596fd41934a051a03286d0ed6f19907d82ad53e36dd109ec0c7bf",
+    "elish-qcdx/vendor/qcvidencmfth2648280.dll": "b95f5d7856e3b72d606bf6728178031cc6237cd4c984d79a776caf8d14ac2706",
+    "elish-qcdx/vendor/qcvidencmfthevc8280.dll": "5f87e6406cb3b7bdbf159b3d7eb4c185ad7906b0ea3f3d579d7b2b882f914675",
+    "elish-qcdx/vendor/qcvidencum8280.dll": "ad268d456e0e5515d9c9fe0e81e3096ba47a176b22faa8c10a441befb4bc1925",
+    "elish-qcdx/vendor/qcvidencx86mfth2648280.dll": "f059c50983e0031e62ab4b73ab2def025d831952b739211fa8960b4da2438024",
+    "elish-qcdx/vendor/qcvidencx86mfthevc8280.dll": "3a5858ea399894e9065c0651ac8a017f8437d3ee8cc664ae01ff6bc8c2d88421",
+    "elish-qcdx/vendor/qcvidencx86um8280.dll": "78f8464289a8d337b333adc082f568ae8a0a7615a83a6eef5070df8fe1d4f3cd",
+    "elish-soc/qcgpio/vendor/qcgpio.sys": "fcc2452cd6f379199f46df989ef94a48cce9f35b92d523d6b65ca42ee49daab6",
+    "elish-soc/qci2c/vendor/qci2c8250.sys": "48344fa9f85198208616b577766823a4868e8f894c55b78768473f67468d0a6d",
+    "elish-qcdx/firmware/venus/venus.b00": "7db9c355f1c3d68172223fd8005933cb251827540d795d7d5fd90aca30bbd2d3",
+    "elish-qcdx/firmware/venus/venus.b01": "b2aaf63e1a2765d22d9e7f2053787ee3f0db897eebb71a868c547dd3ac343642",
+    "elish-qcdx/firmware/venus/venus.b02": "f2525d1c67539ab9f040a5f319f677f9dc6fea9cc18e4ea20ca1117c5aff391e",
+    "elish-qcdx/firmware/venus/venus.b03": "5c810efcddb8df1e523c99097d5609a278f722e56b7ce575e5ba1f04726e22f4",
+    "elish-qcdx/firmware/venus/venus.b04": "256daa02632b4e3fc8b3d469a5b8fe89f8aca35b37911a24b66e786e24fca942",
+    "elish-qcdx/firmware/venus/venus.b05": "7a1b9d5dff73c70276f9b18b6440f9a8d674b446ece36dc3f44dead3da04e5a8",
+    "elish-qcdx/firmware/venus/venus.b06": "c047e67c4b16a8630345deae029a22c3b245c35df5485e7e172b23a2380a6bd9",
+    "elish-qcdx/firmware/venus/venus.b07": "1881c2584c0e18865c5f1575905251e46795a98a1cbacb78a5ad4b8448cdfbbc",
+    "elish-qcdx/firmware/venus/venus.b08": "17b5bbea81099abafc9cf970586f97ee4d198e01dd80a7d63ef129f6407cc808",
+    "elish-qcdx/firmware/venus/venus.b09": "7d2a1b29c522989aa45a9e37fd8a0538d8cdfe1f4448f0469dfb8ed7cdba3cb9",
+    "elish-qcdx/firmware/venus/venus.b10": "8760ab0897f050be2a3f690eb89a489088d3082b2ee7ace0280f1dfcc3a5df44",
+    "elish-qcdx/firmware/venus/venus.b19": "43b09596e1496809aaa964b34c146580f0566c86bc9d7218a1288fd15fb93424",
+    "elish-qcdx/firmware/venus/venus.mdt": "2071cea28950b6b5621154fd43756b989b57ba38cffb3951f7dbd2c02413b130",
+    "elish-soc/qcpil/vendor/qcpil8250.sys": "6150bc12988be9b40786d46bddfcde01d7a0d105487b562bdf6f6e15668a6cb4",
+    "elish-soc/qcsmmu/gpu/vendor/SMMC.bin": "b5bf1ef5c81d69135842d420b61bc6d52ee38df35d5513ca0b201e34c3f90bbf",
+    "elish-soc/qcsmmu/main/vendor/SMMC.bin": "b5bf1ef5c81d69135842d420b61bc6d52ee38df35d5513ca0b201e34c3f90bbf",
+    "elish-soc/qcsmmu/vendor/qcsmmu8250.sys": "2fa1883f3252d2e50d63911fc9ff435f88e75210f429e86686e395e0827e1299",
+    "elish-soc/qcsmmu/vendor/qcsmmurs38250.sys": "68a82adbad4296b0271aaa68f61c7415559986db74137a2eb8e1bba23db21def",
+    "elish-soc/qcsyscache/vendor/qcsyscache8250.sys": "115a6021e902b25ae75b57200aee9c405b2f5a39582c6e61b0a560fdb8e4bca2",
+    "elish-npu/firmware/libhexagon_nn_skel.so": "291be1b1aa5aa734ce6543159510da42c436ddb899f0c8affa8a2a4255040ebf"
+  }
+}

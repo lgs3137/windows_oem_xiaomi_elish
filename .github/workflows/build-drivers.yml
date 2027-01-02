@@ -58,7 +58,7 @@ jobs:
           $name = "elish-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$name" -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -HashAlgorithm SHA256
           try {
-            & ./Install/build-all.ps1 -CertName $name
+            & ./build-all.ps1 -CertName $name
             $exported = Get-PfxCertificate -FilePath ./Platform/Drivers/ElishTestDriverCert.cer
             if ($exported.Thumbprint -ne $cert.Thumbprint) { throw '导出的公钥证书与本次签名不符。' }
           } finally {
@@ -79,9 +79,18 @@ jobs:
             if ((Get-AuthenticodeSignature $cat.FullName).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "目录签名不符：$($cat.Name)" }
           }
           $stage = New-Item -ItemType Directory "$env:RUNNER_TEMP/elish-package"
-          New-Item -ItemType Directory "$stage/Platform", "$stage/Install/tools" | Out-Null
+          New-Item -ItemType Directory "$stage/Platform/WinPE" | Out-Null
           Copy-Item Platform/Drivers "$stage/Platform/Drivers" -Recurse
-          Copy-Item Install/tools/elish_ca.reg "$stage/Install/tools/"
+          foreach ($cat in Get-ChildItem ./Platform/QCDX -Recurse -Filter *.cat) {
+            if ((Get-AuthenticodeSignature $cat.FullName).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "QCDX 目录签名不符：$($cat.Name)" }
+          }
+          Copy-Item Platform/QCDX "$stage/Platform/QCDX" -Recurse
+          Copy-Item install-all.ps1 "$stage/"
+          Copy-Item Platform/driver-order.txt "$stage/Platform/"
+          Copy-Item Platform/Kona "$stage/Platform/Kona" -Recurse
+          Copy-Item Platform/WinPE/* "$stage/Platform/WinPE/" -Recurse
+          Copy-Item Platform/Scripts "$stage/Platform/Scripts" -Recurse
+          if ((Get-AuthenticodeSignature ./Platform/QCDX/TrEE/ElishTree8250.cat).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'TrEE signer mismatch' }
           New-Item -ItemType Directory dist | Out-Null
           $zip = 'elish-drivers-arm64.zip'
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zip" -CompressionLevel Optimal
@@ -131,10 +140,10 @@ jobs:
               if [[ "$shown" == false ]]; then printf '## 📝 本次更新\n\n'; shown=true; fi
               printf -- '- %s\n' "$item"
             done <<< "${CHANGELOG//；/$'\n'}"
-            printf '\n## 📥 下载与校验\n\n`elish-drivers-arm64.zip` 包含 01–14 号驱动目录及配套测试公钥、离线证书注册表。\n\n'
+            printf '\n## 📥 下载与校验\n\n`elish-drivers-arm64.zip` 包含根目录安装脚本、驱动顺序清单、常规驱动、Kona、QCDX（含 TrEE）、测试公钥及 WinPE 文件。\n\n'
             printf 'SHA-256：`%s`\n\n' "$(cut -d ' ' -f 1 elish-drivers-arm64.zip.sha256)"
             printf '**测试签名，非微软生产签名。** 每次构建使用独立证书，不要混用不同构建的驱动、证书或注册表。公钥证书指纹：`%s`。\n\n' "$CERT_PRINT"
-            printf '[构建源码](%s/commit/%s) · [构建记录](%s/actions/runs/%s) · [安装说明](%s/blob/%s/Install/README.md)\n' "$repo" "$GITHUB_SHA" "$repo" "$GITHUB_RUN_ID" "$repo" "$GITHUB_SHA"
+            printf '[构建源码](%s/commit/%s) · [构建记录](%s/actions/runs/%s) · [安装说明](%s/blob/%s/README.md#编译与安装)\n' "$repo" "$GITHUB_SHA" "$repo" "$GITHUB_RUN_ID" "$repo" "$GITHUB_SHA"
           } > "$notes"
           url=$(gh release create "$tag" elish-drivers-arm64.zip elish-drivers-arm64.zip.sha256 \
             --target "$GITHUB_SHA" --title '📦 小米平板 5 Pro Wi-Fi · Windows ARM64 驱动' --notes-file "$notes")

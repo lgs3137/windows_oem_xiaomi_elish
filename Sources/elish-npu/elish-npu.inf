@@ -1,0 +1,87 @@
+; PnP driver for the fixed Hexagon 698 compute DSP on Xiaomi Pad 5 Pro (elish).
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+CatalogFile = elish-npu.cat
+DriverVer   = 01/01/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Elish, NTarm64
+
+[Elish.NTarm64]
+%Device% = ElishNpu, ACPI\QCOM2560
+
+[ElishNpu.NT]
+CopyFiles = NpuFiles,ElishFirmware1
+
+[ElishNpu.NT.HW]
+AddReg = NpuSecurity
+
+[NpuSecurity]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;BU)"
+
+[ElishNpu.NT.Wdf]
+KmdfService = elish-npu,NpuWdf
+
+[NpuWdf]
+KmdfLibraryVersion = 1.31
+
+[ElishNpu.NT.Services]
+AddService = elish-npu, 0x00000002, NpuService
+
+[NpuService]
+DisplayName   = %Device%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\elish-npu.sys
+
+[DestinationDirs]
+ElishFirmware1 = 12,"elish-npu\rpc6"
+NpuFiles = 13
+
+[SourceDisksNames]
+1 = %Device%,,,
+
+[SourceDisksFiles]
+cdsp.b00 = 1,"firmware"
+cdsp.b01 = 1,"firmware"
+cdsp.b02 = 1,"firmware"
+cdsp.b03 = 1,"firmware"
+cdsp.b04 = 1,"firmware"
+cdsp.b05 = 1,"firmware"
+cdsp.b06 = 1,"firmware"
+cdsp.b08 = 1,"firmware"
+cdsp.b09 = 1,"firmware"
+cdsp.b11 = 1,"firmware"
+cdsp.mdt = 1,"firmware"
+elish_fastrpc_shell_unsigned_3 = 1,"firmware"
+libelish_npu_skel.so = 1,"firmware"
+libhexagon_nn_skel.so = 1,"firmware"
+elish-npu.sys = 1
+
+[NpuFiles]
+elish-npu.sys
+
+[Strings]
+Provider = "Xiaomi Pad 5 Pro Windows Project"
+Device = "Xiaomi Pad 5 Pro Hexagon 698 Compute DSP"
+
+[ElishFirmware1]
+cdsp.b00
+cdsp.b01
+cdsp.b02
+cdsp.b03
+cdsp.b04
+cdsp.b05
+cdsp.b06
+cdsp.b08
+cdsp.b09
+cdsp.b11
+cdsp.mdt
+elish_fastrpc_shell_unsigned_3
+libelish_npu_skel.so
+libhexagon_nn_skel.so

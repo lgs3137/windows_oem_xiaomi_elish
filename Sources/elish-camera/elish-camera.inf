@@ -1,0 +1,51 @@
+; Elish OV8856 camera bridge
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = elish-camera.cat
+DriverVer   = 12/13/2026,1.0.0.1
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+elish-camera.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...22621
+
+[Std.NTARM64.10.0...22621]
+%Desc% = Cam_Inst, ROOT\ELISH_CAMERA
+
+[Cam_Inst.NT]
+CopyFiles = Cam_Files
+
+[Cam_Files]
+elish-camera.sys
+
+[Cam_Inst.NT.Services]
+AddService = elish-camera, 0x00000002, Cam_Svc
+
+[Cam_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %13%\elish-camera.sys
+
+[Cam_Inst.NT.Wdf]
+KmdfService = elish-camera, Cam_Wdf
+
+[Cam_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "Xiaomi Pad 5 Pro Windows Project"
+Disk = "elish-camera install disk"
+Desc = "Xiaomi Pad 5 Pro Camera Bridge"

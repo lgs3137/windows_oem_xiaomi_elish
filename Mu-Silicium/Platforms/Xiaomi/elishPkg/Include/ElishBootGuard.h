@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#ifndef ELISH_BOOT_GUARD_H
+#define ELISH_BOOT_GUARD_H
+#include <Uefi.h>
+extern EFI_GUID gElishBootGuardProtocolGuid;
+typedef struct _ELISH_BOOT_GUARD_PROTOCOL ELISH_BOOT_GUARD_PROTOCOL;
+typedef EFI_STATUS (EFIAPI *ELISH_GUARD_ARM)(ELISH_BOOT_GUARD_PROTOCOL *This, UINTN Seconds);
+typedef EFI_STATUS (EFIAPI *ELISH_GUARD_DISARM)(ELISH_BOOT_GUARD_PROTOCOL *This);
+struct _ELISH_BOOT_GUARD_PROTOCOL {
+  ELISH_GUARD_ARM Arm;
+  ELISH_GUARD_DISARM Disarm;
+};
+#endif

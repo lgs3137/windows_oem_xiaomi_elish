@@ -19,6 +19,7 @@
 #define IOCTL_ELISH_TORCH_SET       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_ELISH_TORCH_ON        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_ELISH_TORCH_OFF       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_ELISH_TORCH_PULSE CTL_CODE(FILE_DEVICE_UNKNOWN,0x805,METHOD_BUFFERED,FILE_ANY_ACCESS)
 #define IOCTL_ELISH_TORCH_TOGGLE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* SM8250 SPMI Arbiter MMIO */
@@ -79,6 +80,8 @@ typedef struct _TORCH_CTX {
     PUCHAR Chn;
     KSPIN_LOCK SpmiLock;
     LONG ApidCache;
+    WDFTIMER PulseTimer;
+    ULONGLONG PulseDeadline;
     UCHAR LastBrightness;
 } TORCH_CTX, *PTORCH_CTX;
 
@@ -286,6 +289,19 @@ static NTSTATUS TorchReadStatusLocked(PTORCH_CTX ctx, TORCH_STATUS_OUT *out)
     return STATUS_SUCCESS;
 }
 
+/* Bounded camera illumination, using the already validated torch current mode. */
+static VOID TorchPulseExpired(WDFTIMER timer)
+{
+    PTORCH_CTX ctx=TorchGetCtx(WdfTimerGetParentObject(timer)); KIRQL q;
+    KeAcquireSpinLock(&ctx->SpmiLock,&q);
+    if (ctx->PulseDeadline) {
+        ULONGLONG now=KeQueryInterruptTime();
+        if (now>=ctx->PulseDeadline) { ctx->PulseDeadline=0; if (ctx->Core && ctx->Chn) (void)TorchDisableLocked(ctx); }
+        else WdfTimerStart(timer,-(LONGLONG)(ctx->PulseDeadline-now));
+    }
+    KeReleaseSpinLock(&ctx->SpmiLock,q);
+}
+
 VOID TorchIoDeviceControl(
     WDFQUEUE Queue,
     WDFREQUEST Request,
@@ -307,13 +323,30 @@ VOID TorchIoDeviceControl(
         }
     }
 
+    if (IoControlCode!=IOCTL_ELISH_TORCH_STATUS && IoControlCode!=IOCTL_ELISH_TORCH_PULSE) {
+        KIRQL q; KeAcquireSpinLock(&ctx->SpmiLock,&q); ctx->PulseDeadline=0; KeReleaseSpinLock(&ctx->SpmiLock,q);
+    }
     TORCH_STATUS_OUT statusOut;
     RtlZeroMemory(&statusOut, sizeof(statusOut));
 
     KIRQL oldIrql;
     KeAcquireSpinLock(&ctx->SpmiLock, &oldIrql);
 
-    if (IoControlCode == IOCTL_ELISH_TORCH_STATUS) {
+    if (IoControlCode == IOCTL_ELISH_TORCH_PULSE) {
+        if (!inBuf || inLen!=2*sizeof(ULONG)) st=STATUS_INVALID_PARAMETER;
+        else {
+            const ULONG *pulse=(const ULONG *)inBuf;
+            if (pulse[0]>128 || pulse[1]>1000) st=STATUS_INVALID_PARAMETER;
+            else if (!pulse[1]) {
+                st=STATUS_SUCCESS;
+                if (ctx->PulseDeadline) { ctx->PulseDeadline=0; st=TorchDisableLocked(ctx); }
+            } else if (ctx->LastBrightness && !ctx->PulseDeadline) st=STATUS_DEVICE_BUSY;
+            else {
+                st=TorchSetBrightnessLocked(ctx,(UCHAR)pulse[0]);
+                if (NT_SUCCESS(st)) { ctx->PulseDeadline=KeQueryInterruptTime()+10000ull*pulse[1]; WdfTimerStart(ctx->PulseTimer,WDF_REL_TIMEOUT_IN_MS(pulse[1])); }
+            }
+        }
+    } else if (IoControlCode == IOCTL_ELISH_TORCH_STATUS) {
         if (OutputBufferLength < sizeof(TORCH_STATUS_OUT)) {
             st = STATUS_BUFFER_TOO_SMALL;
         } else {
@@ -401,6 +434,7 @@ NTSTATUS TorchD0Exit(
 {
     UNREFERENCED_PARAMETER(TargetState);
     PTORCH_CTX ctx = TorchGetCtx(Device);
+    WdfTimerStop(ctx->PulseTimer,TRUE); ctx->PulseDeadline=0;
 
     if (ctx->Core && ctx->Obs && ctx->Chn) {
         KIRQL oldIrql;
@@ -417,6 +451,7 @@ NTSTATUS TorchReleaseHardware(
 {
     UNREFERENCED_PARAMETER(ResourcesTranslated);
     PTORCH_CTX ctx = TorchGetCtx(Device);
+    WdfTimerStop(ctx->PulseTimer,TRUE); ctx->PulseDeadline=0;
 
     if (ctx->Core && ctx->Obs && ctx->Chn) {
         KIRQL oldIrql;
@@ -467,6 +502,9 @@ NTSTATUS TorchDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx->Device = dev;
     ctx->ApidCache = -1;
     KeInitializeSpinLock(&ctx->SpmiLock);
+    WDF_TIMER_CONFIG tc; WDF_TIMER_CONFIG_INIT(&tc,TorchPulseExpired); tc.AutomaticSerialization=FALSE;
+    WDF_OBJECT_ATTRIBUTES ta; WDF_OBJECT_ATTRIBUTES_INIT(&ta); ta.ParentObject=dev;
+    st=WdfTimerCreate(&tc,&ta,&ctx->PulseTimer); if (!NT_SUCCESS(st)) return st;
 
     RtlInitUnicodeString(&symName, SYM_NAME);
     st = WdfDeviceCreateSymbolicLink(dev, &symName);

@@ -18,7 +18,7 @@
 
 ## 3. 签名与打包说明（为什么使用 `makecat` 而非 `inf2cat`）
 - WDK 的 `inf2cat.exe` 会强制执行 WHQL 规则 `B2.6.4.9`，拒绝为包含 `USB\Class_*` 兼容 ID 的第三方 INF 生成 `.cat` 目录；
-- 因此 `Install\build-all.ps1` 在构建 `11_elish-usb-inbox` 时，会自动将三个 INF 拆分到独立子目录（`elishusb\`、`elishhid\`、`elishnet\`），使用 WDK 自带的 `makecat.exe` 分别为每个 INF 生成独立的 SHA256 `.cat` 文件并用测试证书签名。
+- 因此 `build-all.ps1` 在构建 `elish-usb-inbox` 时，会自动将三个 INF 拆分到独立子目录（`elishusb\`、`elishhid\`、`elishnet\`），使用 WDK 自带的 `makecat.exe` 分别为每个 INF 生成独立的 SHA256 `.cat` 文件并用测试证书签名。
 
 ## 4. 注意事项（同类机型移植参考）
 - 本模块不依赖特定主板硬件寄存器，任何 Windows 11 ARM64 移植机型（如 SM8150 / SM8250 / SM8350 等）在开启 USB Host 模式后均可直接复用；

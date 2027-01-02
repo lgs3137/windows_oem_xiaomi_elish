@@ -1,0 +1,41 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=ComputeAccelerator
+ClassGuid={f01a9d53-3ff6-48d2-9f97-c8a7004be10c}
+Provider=%Provider%
+DriverVer=12/31/2026,1.0.0.1
+CatalogFile=elish-hvx.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Elish,NTarm64.10.0...26100
+[Elish.NTarm64.10.0...26100]
+%Device%=Hvx,ELISHCDSP\HVX698
+
+[Hvx.NT]
+CopyFiles=HvxFiles
+AddReg=HvxSettings
+[HvxSettings]
+HKR,,DXAttributes,0x00010000,"{D46140C4-ADD7-451B-9E56-06FE8C3B58ED}","{B71B0D41-1088-422F-A27C-0250B7D3A988}"
+HKR,,UserModeDriverName,0x00010000,"%13%\elish-hvx12.dll","%13%\elish-hvx12.dll","%13%\elish-hvx12.dll","%13%\elish-hvx12.dll"
+[Hvx.NT.Services]
+AddService=elish-hvx,2,HvxService
+[HvxService]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\elish-hvx.sys
+[SourceDisksNames]
+1=%Device%,,,
+[SourceDisksFiles]
+elish-hvx.sys=1
+elish-hvx12.dll=1
+[DestinationDirs]
+HvxFiles=13
+[HvxFiles]
+elish-hvx.sys
+elish-hvx12.dll
+[Strings]
+Provider="Xiaomi Pad 5 Pro Windows Project"
+Device="Qualcomm Hexagon 698 HVX (Xiaomi Pad 5 Pro)"

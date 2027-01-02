@@ -1,0 +1,48 @@
+; elish-gptguard.inf - Standalone Disk Class Upper Filter (ARM64)
+; Guards Qualcomm SM8250 4K-sector UFS LUN 0..5 Primary GPT against Win11 26H2 partmgr.sys
+; PartitionEntryLBA corruption in-flight before write hits UFS.
+;
+; IMPORTANT: Do NOT use FLG_ADDREG_APPEND (0x00010008) on DiskDrive UpperFilters!
+; Windows loads UpperFilters bottom-up; appending places the filter ABOVE partmgr
+; instead of BELOW partmgr. Platform/Scripts/Install-ElishGptGuard.ps1 inserts
+; elish-gptguard strictly BEFORE partmgr.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = DiskDrive
+ClassGuid   = {4d36e967-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+DriverVer   = 12/10/2026,1.0.0.0
+CatalogFile = elish-gptguard.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+elish-gptguard.sys = 1
+
+[DefaultInstall.NTARM64]
+CopyFiles = elish-gptguard_CopyFiles
+
+[DefaultInstall.NTARM64.Services]
+AddService = elish-gptguard,,elish-gptguard_Service
+
+[elish-gptguard_CopyFiles]
+elish-gptguard.sys,,,0x00000040
+
+[elish-gptguard_Service]
+DisplayName    = %SvcDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 0 ; SERVICE_BOOT_START (mandatory for DiskDrive class filter)
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\elish-gptguard.sys
+LoadOrderGroup = Filter
+
+[Strings]
+Mfg      = "Xiaomi Pad 5 Pro Windows Project"
+DiskName = "Elish UFS GPT Guard Disk Filter Package"
+SvcDesc  = "Elish UFS GPT Guard Disk Class Upper Filter"

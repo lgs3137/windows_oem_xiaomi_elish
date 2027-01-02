@@ -50,7 +50,7 @@
   # SMBIOS
   #
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemManufacturer|"Xiaomi"
-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"Xiaomi Pad 5 Pro"
+  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"Pad 5 Pro"
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailModel|"elish"
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"M2105K81AC"
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"K81A"
@@ -62,12 +62,16 @@
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2560
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
 
+  # Board-local on-demand application for the existing Mass Storage Mode menu entry.
+  gSiliciumPkgTokenSpaceGuid.PcdMassStorageFile|{ 0x9A, 0x1D, 0x4C, 0x6E, 0x2F, 0x3B, 0x8A, 0x4E, 0x9C, 0x71, 0x5A, 0x0D, 0x2B, 0x7F, 0x1C, 0x33 }
+
   #
   # Platform PEI
   #
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
 
 [LibraryClasses]
+  DeviceBootManagerLib|elishPkg/Library/ElishBootManagerLib/ElishBootManagerLib.inf
   #
   # Memory Libraries
   #
@@ -78,36 +82,17 @@
   #
   ConfigurationMapLib|elishPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
 
-  #
-  # Keypad Library
-  #
-  KeypadDeviceLib|elishPkg/Library/KeypadDeviceLib/KeypadDeviceLib.inf
-
 [Components]
+  elishPkg/Drivers/ElishBootGuardDxe/ElishBootGuardDxe.inf
   #
   # ACPI Tables
   #
-  elish/AcpiTables.inf
-
-  #
-  # Keypad Drivers
-  #
-  SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
-  SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
+  elishPkg/Acpi/AcpiTables.inf
 
   #
   # PCIe0 (QCA6390 Wi-Fi)
   #
   elishPkg/Drivers/PcieInitDxe/PcieInitDxe.inf
+  elishPkg/Drivers/AutoMassStorageDxe/AutoMassStorageDxe.inf
 
-  #
-  # Runtime Boot Variable Shim (prevents Windows Setup BCD failure)
-  #
-  elishPkg/Drivers/BootVarShimDxe/BootVarShimDxe.inf
 
-  #
-  # PM8150B Auto OTG & PM8150 RTC Clock
-  #
-  elishPkg/Drivers/ElishUsbDxe/ElishUsbDxe.inf
-  elishPkg/Drivers/ElishOtgDxe/ElishOtgDxe.inf
-  elishPkg/Drivers/ElishClockDxe/ElishClockDxe.inf

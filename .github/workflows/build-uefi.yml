@@ -164,7 +164,7 @@ jobs:
             printf '| `Mu-elish.img.sha256` | 镜像的 SHA-256 校验文件 |\n\n'
             printf 'SHA-256：`%s`\n\n' "$(cut -d ' ' -f 1 Mu-elish.img.sha256)"
             printf '将两个附件下载到同一目录后验证：\n\n```bash\nsha256sum -c Mu-elish.img.sha256\n```\n\n'
-            printf '设备与安装说明：[%s](%s/blob/%s/Install/README.md)。\n' '查看此版本的安装指南' "$repo_url" "$GITHUB_SHA"
+            printf '设备与安装说明：[%s](%s/blob/%s/README.md#编译与安装)。\n' '查看此版本的安装指南' "$repo_url" "$GITHUB_SHA"
           } > "$notes"
           url=$(gh release create "$tag" Mu-elish.img Mu-elish.img.sha256 \
             --target "$GITHUB_SHA" --title "$title" --notes-file "$notes")

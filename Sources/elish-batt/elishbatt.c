@@ -321,6 +321,70 @@ static BOOLEAN I2cReadByte(PUCHAR base, ULONG sda, ULONG scl, BOOLEAN sendAck, U
     return TRUE;
 }
 
+/* PM8008 secondary address on the same bus as both charge pumps.
+ * Hold the existing lock for a single transfer, never across a ramp delay. */
+#include "../elish-camera/elish_camera_power.h"
+static BOOLEAN CameraPmicTransfer(PBATT_CTX c, USHORT reg, UCHAR *data, ULONG count, BOOLEAN write)
+{
+    ULONG cfg[2], io[2], i;
+    PUCHAR b = c->tlmm[1];
+    const ULONG sda = 44, scl = 45;
+    BOOLEAN ok = FALSE;
+    WdfSpinLockAcquire(c->lock);
+    if (!I2cTake(c, 2, cfg, io)) goto done;
+    I2cStart(b, sda, scl);
+    if (!I2cWriteByte(b, sda, scl, 0x12) || !I2cWriteByte(b, sda, scl, (UCHAR)(reg >> 8)) ||
+        !I2cWriteByte(b, sda, scl, (UCHAR)reg)) goto stop;
+    if (!write) {
+        I2cStart(b, sda, scl);
+        if (!I2cWriteByte(b, sda, scl, 0x13)) goto stop;
+    }
+    for (i = 0; i < count; ++i) {
+        if (write) {
+            if (!I2cWriteByte(b, sda, scl, data[i])) goto stop;
+        } else if (!I2cReadByte(b, sda, scl, i + 1 < count, &data[i])) goto stop;
+    }
+    ok = TRUE;
+stop:
+    I2cStop(b, sda, scl);
+    I2cRelease(c, 2, cfg, io);
+done:
+    WdfSpinLockRelease(c->lock);
+    return ok;
+}
+
+static EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL CameraPmicIo;
+static VOID CameraPmicIo(WDFQUEUE queue, WDFREQUEST request, size_t outLen, size_t inLen, ULONG code)
+{
+    PBATT_CTX c = BattCtx(WdfIoQueueGetDevice(queue));
+    ELISH_CAM_LDO_REQUEST *r;
+    NTSTATUS st = STATUS_INVALID_DEVICE_REQUEST;
+    UCHAR en, mv[2];
+    if (code != ELISH_CAM_LDO || WdfRequestGetRequestorMode(request) != KernelMode ||
+        inLen != sizeof(*r) || outLen != sizeof(*r)) goto done;
+    st = WdfRequestRetrieveInputBuffer(request, sizeof(*r), (PVOID *)&r, NULL);
+    if (!NT_SUCCESS(st)) goto done;
+    st = STATUS_INVALID_PARAMETER;
+    if (!ElishCameraMillivolts(r->Base) || r->Enable > 2) goto done;
+    st = STATUS_IO_DEVICE_ERROR;
+    if (!CameraPmicTransfer(c, r->Base + 0x46, &en, 1, FALSE)) goto done;
+    if (r->Enable == 1) {
+        if (en & 0x80) { st = STATUS_DEVICE_BUSY; goto done; }
+        r->Millivolts = ElishCameraMillivolts(r->Base);
+        mv[0] = (UCHAR)r->Millivolts;
+        mv[1] = (UCHAR)(r->Millivolts >> 8);
+        if (!CameraPmicTransfer(c, r->Base + 0x40, mv, 2, TRUE)) goto done;
+        en |= 0x80;
+    } else if (r->Enable == 0) en &= 0x7f;
+    if (r->Enable <= 1 && !CameraPmicTransfer(c, r->Base + 0x46, &en, 1, TRUE)) goto done;
+    if (!CameraPmicTransfer(c, r->Base + 8, &r->Ready, 1, FALSE) ||
+        !CameraPmicTransfer(c, r->Base + 0x40, mv, 2, FALSE)) goto done;
+    r->Millivolts = (USHORT)(mv[0] | (mv[1] << 8));
+    st = STATUS_SUCCESS;
+done:
+    WdfRequestCompleteWithInformation(request, st, NT_SUCCESS(st) ? sizeof(*r) : 0);
+}
+
 static BOOLEAN I2cProbe7(PBATT_CTX c, ULONG busIdx, UCHAR addr7)
 {
     ULONG savedCfg[2], savedIo[2];
@@ -1386,6 +1450,16 @@ NTSTATUS BattDeviceAdd(WDFDRIVER drv, PWDFDEVICE_INIT init)
     st = WdfSpinLockCreate(&a, &c->lock);
     if (!NT_SUCCESS(st)) return st;
 
+    {
+        DECLARE_CONST_UNICODE_STRING(link, ELISH_CAM_BUS_NAME);
+        WDF_IO_QUEUE_CONFIG q;
+        WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&q, WdfIoQueueDispatchSequential);
+        q.EvtIoInternalDeviceControl = CameraPmicIo;
+        st = WdfIoQueueCreate(dev, &q, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+        if (!NT_SUCCESS(st)) return st;
+        st = WdfDeviceCreateSymbolicLink(dev, &link);
+        if (!NT_SUCCESS(st)) return st;
+    }
     WDF_TIMER_CONFIG_INIT_PERIODIC(&tc, BattTimer, POLL_MS);
     WDF_OBJECT_ATTRIBUTES_INIT(&a); a.ParentObject = dev;
     tc.AutomaticSerialization = FALSE;

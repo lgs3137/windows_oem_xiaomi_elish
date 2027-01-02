@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Xiaomi Pad 5 Pro (elish) SLPI Sensor Hub Stage 1 Driver (elish-sensors.sys) */
 
+#include <ntifs.h>
 #include "elish_sensors.h"
 #include <wdf.h>
+#include "lid/elish_lid.h"
 
 static HANDLE g_LogHandle = NULL;
 
@@ -116,11 +118,25 @@ void elish_free_fw(u8 *buf)
 }
 
 static volatile BOOLEAN g_StopThread = FALSE;
-static PKTHREAD g_WorkerThread = NULL;
+static HANDLE g_WorkerThread = NULL;
+static KEVENT g_WorkerWake;
+static volatile LONG g_DisplayOff;
+static PVOID g_DisplayCallback;
+static const GUID g_DisplaySetting = {0x6fe69556,0x704a,0x47a0,{0x8f,0x24,0xc2,0x8d,0x93,0x6f,0xda,0x47}};
+
+static NTSTATUS SensorDisplayChanged(LPCGUID setting, PVOID value, ULONG size, PVOID context)
+{
+    UNREFERENCED_PARAMETER(setting); UNREFERENCED_PARAMETER(context);
+    if (value && size == sizeof(ULONG)) {
+        InterlockedExchange(&g_DisplayOff, *(ULONG *)value == 0);
+        KeSetEvent(&g_WorkerWake, IO_NO_INCREMENT, FALSE);
+    }
+    return STATUS_SUCCESS;
+}
 
 static VOID SensorWorkerThread(PVOID Context)
 {
-    UNREFERENCED_PARAMETER(Context);
+    ELISH_LID *lid = ElishLid((WDFDEVICE)Context);
 
     /* Wait briefly so elish-audio ADSP boot finishes QMP/RPMh first */
     elish_sleep_ms(1500);
@@ -130,6 +146,10 @@ static VOID SensorWorkerThread(PVOID Context)
     elish_slpi_set_fastrpc_rx(elish_fastrpc_on_rx);
     if (!elish_slpi_start()) {
         elish_log("slpi: elish_slpi_start FAILED\n");
+        while (!g_StopThread && lid->Pin) {
+            elish_lid_tick(lid);
+            elish_sleep_ms(40);
+        }
         PsTerminateSystemThread(STATUS_SUCCESS);
         return;
     }
@@ -138,10 +158,18 @@ static VOID SensorWorkerThread(PVOID Context)
     elish_log("slpi: worker thread pumping QRTR + FastRPC + QMI sensors...\n");
 
     while (!g_StopThread) {
+        elish_sns_set_display(!g_DisplayOff);
         elish_slpi_pump();
         elish_fastrpc_try_start();
         elish_sns_tick();
-        elish_sleep_ms(10);
+        elish_lid_tick(lid);
+        /* The legacy Hall path has no IRQ: retain opening detection while
+         * reducing screen-off MMIO/DSP polling from 25Hz to 5Hz. Two stable
+         * samples wake within about 400ms. Awake debounce remains unchanged.
+         * ACPI Hall firmware permits a slower non-wakeup DSP pump. */
+        LARGE_INTEGER delay;
+        delay.QuadPart = -10000LL * (g_DisplayOff ? (lid->Pin ? 200 : 500) : 10);
+        KeWaitForSingleObject(&g_WorkerWake, Executive, KernelMode, FALSE, &delay);
     }
 
     elish_log("slpi: worker thread stopping\n");
@@ -150,37 +178,42 @@ static VOID SensorWorkerThread(PVOID Context)
 
 static NTSTATUS EvtDevicePrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated)
 {
-    UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(Raw);
     UNREFERENCED_PARAMETER(Translated);
 
     elish_log_init();
-    elish_log("=== elish-sensors.sys v1.0.0.14 PrepareHardware (SLPI + FastRPC + QMI + 6-Sensor HUTRR39 + Mag & Compass) ===\n");
+    elish_log("=== elish-sensors.sys v1.0.0.15 PrepareHardware (SLPI + Hall lid) ===\n");
 
+    elish_lid_prepare(Device);
     elish_hid_init(Device);
 
     g_StopThread = FALSE;
-    HANDLE hThread = NULL;
-    NTSTATUS st = PsCreateSystemThread(&hThread, THREAD_ALL_ACCESS, NULL, NULL, NULL, SensorWorkerThread, NULL);
-    if (NT_SUCCESS(st) && hThread) {
-        ObReferenceObjectByHandle(hThread, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&g_WorkerThread, NULL);
-        ZwClose(hThread);
-    } else {
+    g_DisplayOff = 0;
+    KeInitializeEvent(&g_WorkerWake, SynchronizationEvent, FALSE);
+    PoRegisterPowerSettingCallback(WdfDeviceWdmGetDeviceObject(Device), &g_DisplaySetting,
+                                  SensorDisplayChanged, NULL, &g_DisplayCallback);
+    NTSTATUS st = PsCreateSystemThread(&g_WorkerThread, SYNCHRONIZE, NULL, NULL, NULL, SensorWorkerThread, Device);
+    if (!NT_SUCCESS(st)) {
+        if (g_DisplayCallback) { PoUnregisterPowerSettingCallback(g_DisplayCallback); g_DisplayCallback = NULL; }
+        g_WorkerThread = NULL;
         elish_log("slpi: PsCreateSystemThread failed 0x%x\n", (u32)st);
+        return st;
     }
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS EvtDeviceReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 {
-    UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(Translated);
     g_StopThread = TRUE;
+    if (g_DisplayCallback) { PoUnregisterPowerSettingCallback(g_DisplayCallback); g_DisplayCallback = NULL; }
+    KeSetEvent(&g_WorkerWake, IO_NO_INCREMENT, FALSE);
     if (g_WorkerThread) {
-        KeWaitForSingleObject(g_WorkerThread, Executive, KernelMode, FALSE, NULL);
-        ObDereferenceObject(g_WorkerThread);
+        ZwWaitForSingleObject(g_WorkerThread, FALSE, NULL);
+        ZwClose(g_WorkerThread);
         g_WorkerThread = NULL;
     }
+    elish_lid_release(Device);
     elish_hid_stop();
     elish_fastrpc_stop();
     elish_slpi_stop();
@@ -195,10 +228,16 @@ static NTSTATUS EvtDriverDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = EvtDevicePrepareHardware;
     pnp.EvtDeviceReleaseHardware = EvtDeviceReleaseHardware;
+    pnp.EvtDeviceD0Entry = ElishLidD0Entry;
+    pnp.EvtDeviceD0Exit = ElishLidD0Exit;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
 
     WDFDEVICE dev = NULL;
-    return WdfDeviceCreate(&DeviceInit, WDF_NO_OBJECT_ATTRIBUTES, &dev);
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, ELISH_LID);
+    NTSTATUS status = WdfDeviceCreate(&DeviceInit, &attributes, &dev);
+    if (!NT_SUCCESS(status)) return status;
+    return elish_lid_create(dev);
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)

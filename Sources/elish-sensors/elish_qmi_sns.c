@@ -53,6 +53,7 @@ static u32 g_sns_node = 0, g_sns_port = 0;
 static BOOLEAN g_sns_queried = FALSE;
 static u32 g_sns_ticks = 0;
 static u16 g_qmi_txn = 1;
+static BOOLEAN g_display_active = TRUE; /* Owned by SensorWorkerThread. */
 
 /* Active TFTP session (SLPI requests registry files one at a time) */
 typedef struct {
@@ -175,7 +176,9 @@ static BOOLEAN sns_send_req(u64 suid_lo, u64 suid_hi, u32 msg_id, const u8 *inne
 
     e.buf = susp_buf; e.pos = 0; e.cap = sizeof(susp_buf);
     pb_tag(&e, 1, 0); pb_varint(&e, 1); /* APSS */
-    pb_tag(&e, 2, 0); pb_varint(&e, 0); /* DELIVERY_WAKEUP */
+    /* Rotation/ALS/gyro are consumers, not system wake sources. The Hall
+     * switch and power key have independent ACPI wake routing. */
+    pb_tag(&e, 2, 0); pb_varint(&e, 1); /* DELIVERY_NO_WAKEUP, stock sns_client.proto */
     u32 susp_len = e.pos;
 
     e.buf = req_buf; e.pos = 0; e.cap = sizeof(req_buf);
@@ -225,10 +228,10 @@ static void sns_query_suid(const char *dtype)
 
 static void sns_subscribe(SNS_TRACK *t)
 {
-    if (t->subscribed || !t->has_suid) return;
-    t->subscribed = TRUE;
+    if (!g_display_active || t->subscribed || !t->has_suid) return;
     if (t->on_change) {
         BOOLEAN ok = sns_send_req(t->suid_lo, t->suid_hi, SNS_STD_ON_CHANGE, NULL, 0);
+        t->subscribed = ok;
 #if ELISH_SNS_DEBUG_LOG
         elish_log("sns: ON_CHANGE_CONFIG '%s' ok=%u\n", t->name, ok);
 #endif
@@ -237,9 +240,22 @@ static void sns_subscribe(SNS_TRACK *t)
         PB_ENC e = { inner, 0, sizeof(inner) };
         pb_fixed32(&e, 1, 0x41200000u); /* 10.0f Hz */
         BOOLEAN ok = sns_send_req(t->suid_lo, t->suid_hi, SNS_STD_CONFIG, inner, e.pos);
+        t->subscribed = ok;
 #if ELISH_SNS_DEBUG_LOG
         elish_log("sns: STD_CONFIG '%s' 10Hz ok=%u\n", t->name, ok);
 #endif
+    }
+}
+
+void elish_sns_set_display(BOOLEAN active)
+{
+    if (g_display_active != active) elish_log("sns: display %s; %s sensor streams\n", active ? "on" : "off", active ? "restore" : "disable");
+    g_display_active = active;
+    for (u32 i = 2; i < NUM_SNS; ++i) {
+        SNS_TRACK *t = &g_sns[i];
+        if (active) sns_subscribe(t);
+        else if (t->subscribed && sns_send_req(t->suid_lo, t->suid_hi, 10u, NULL, 0))
+            t->subscribed = FALSE; /* SNS_CLIENT_DISABLE_REQ, stock sns_client.proto */
     }
 }
 
@@ -410,6 +426,10 @@ static void sns_handle_qmi(const u8 *data, u32 len)
         elish_log("sns: QMI RESP txn=%u mid=0x%x len=%u res=%u err=%u cid=%llx serr=%u\n",
                 txn, mid, mlen, qres, qerr, cid, serr);
 #endif
+        if ((qres != 0 && qres != 0xFFFF) || (serr != 0 && serr != 0xFFFFFFFF)) {
+            static u32 failures;
+            if (failures++ < 16) elish_log("sns: request rejected txn=%u res=%u err=%u serr=%u\n", txn, qres, qerr, serr);
+        }
         return;
     }
     if (flags != QMI_FLAG_IND || (mid != QMI_SNS_REPORT_IND && mid != QMI_SNS_JUMBO_IND)) {

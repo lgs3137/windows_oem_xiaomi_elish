@@ -12,12 +12,15 @@ DriverVer   = 11/20/2026,1.0.0.2
 PnpLockdown = 1
 
 [DestinationDirs]
+ElishFirmware1 = 12
 DefaultDestDir = 13
 
 [SourceDisksNames]
 1 = %Disk%,,,""
 
 [SourceDisksFiles]
+novatek_nt36523_fw01.bin = 1,"firmware"
+novatek_nt36523_fw02.bin = 1,"firmware"
 elish-touch.sys = 1,,
 
 [Manufacturer]
@@ -29,7 +32,7 @@ elish-touch.sys = 1,,
 [Nt_Inst.NT]
 Include   = MsHidKmdf.inf
 Needs     = MsHidKmdf.NT
-CopyFiles = Nt_Files
+CopyFiles = Nt_Files,ElishFirmware1
 
 [Nt_Files]
 elish-touch.sys
@@ -62,3 +65,7 @@ KmdfLibraryVersion = 1.31
 Mfg  = "Xiaomi Pad 5 Pro Windows Project"
 Disk = "elish-touch install disk"
 Desc = "Xiaomi Pad 5 Pro Touchscreen (NT36523)"
+
+[ElishFirmware1]
+novatek_nt36523_fw01.bin
+novatek_nt36523_fw02.bin

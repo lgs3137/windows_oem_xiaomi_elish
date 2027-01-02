@@ -1,23 +1,14 @@
 /*
- * nt36532spi.c - elish touch SPI, stage 1: own GENI SPI (FIFO, polled) on QUP0 SE4 + NT36532 probe.
- *
- * The Kona qcspi8250.sys cannot be used on elish: in AddDevice it maps a hard-coded 0x03900000
- * (SM8150-style TLMM tile), which on SM8250 is unpowered LPASS space -> CPU stall + watchdog.
- *
- * This driver binds to ACPI\QCOM250F (\_SB.SPI4, repurposed to SE4 @0x990000 by make_pipa_k.py
- * --pipa-spi4). QualcommPEP handles the device's clocks, bus votes and pins (gpio8-11 qup4) on D0.
- * Register programming follows Linux drivers/spi/spi-geni-qcom.c + drivers/soc/qcom/qcom-geni-se.c.
- *
- * Stage 2: NT36532 is flash-less. At D0 the driver loads the touch firmware from
- * \SystemRoot\System32\drivers\nt36532_{csot,tianma}.bin (copied there by phase10, never shipped
- * in the repo), downloads it (port of elish-mainline nt36xxx_fw_update.c, hw-CRC + cascade path),
- * waits for the FW reset state, reads FW info, then polls the event buffer every 20 ms and logs
- * finger reports ("nt365: touch ..."). No HID yet.
+ * NT36523 is flash-less. Select CSOT/BOE before any firmware download, using
+ * the UEFI LCD_ID handoff (requires the matching updated elish UEFI).
+ * CRC/reset success verifies transfer integrity, never panel compatibility.
+ * Cache only the selected firmware for D0 re-entry and controller recovery.
  */
 #include <ntddk.h>
 #include <wdf.h>
 #include <hidport.h>
 #include <ntstrsafe.h>
+#include "../../Mu-Silicium/Platforms/Xiaomi/elishPkg/Include/ElishTouchPanel.h"
 
 #define LOG(fmt, ...) DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "nt365: " fmt "\n", __VA_ARGS__)
 
@@ -103,13 +94,35 @@ typedef struct _DEV_CTX {
     LONGLONG lastRecover, lastDropDiag;
     PVOID dispCb;
     volatile LONG dispWake;
+    volatile LONG displayOff;
     UCHAR *fwCache;
     ULONG fwCacheLen;
     BOOLEAN initLogged;
+    ULONG panelVendor;
 } DEV_CTX, *PDEV_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, GetCtx)
 static VOID BringUp(PDEV_CTX c);
 static VOID DiagLog(PCSTR line);
+
+static VOID SelectPanel(PDEV_CTX c)
+{
+    ULONG size, attributes = 0;
+    UNICODE_STRING name;
+    GUID guid = ELISH_TOUCH_PANEL_GUID;
+    ELISH_TOUCH_PANEL panel = {0};
+    CHAR msg[160];
+    NTSTATUS st;
+    c->panelVendor = ELISH_PANEL_CSOT;
+    RtlInitUnicodeString(&name, L"ElishTouchPanel");
+    size = sizeof(panel);
+    st = ExGetFirmwareEnvironmentVariable(&name, &guid, &panel, &size, &attributes);
+    if (NT_SUCCESS(st) && (attributes & 4)) c->panelVendor = ElishPanelFirmwareVendor(&panel, size);
+    RtlStringCbPrintfA(msg, sizeof(msg), "panel: UEFI st=%08X size=%lu up=%u down=%u selected=%lu (1=CSOT/fw01 2=BOE/fw02)",
+                      st, size, panel.PullUp, panel.PullDown, c->panelVendor);
+    DiagLog(msg);
+    if (!NT_SUCCESS(st) || !(attributes & 4) || !ElishPanelFromHandoff(&panel, size))
+        DiagLog("panel: UEFI identity unavailable/invalid; defaulting to CSOT/fw01 by project policy");
+}
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD NtDeviceAdd;
@@ -336,10 +349,10 @@ static NTSTATUS WriteSram(PDEV_CTX c, const UCHAR *fw, ULONG sram, ULONG size, U
 
 static NTSTATUS CheckResetState(PDEV_CTX c, UCHAR want, ULONG tries)
 {
-    UCHAR b[6]; ULONG i;
+    UCHAR b[6] = {0}; ULONG i; NTSTATUS st;
     for (i = 0; i < tries; i++) {
-        NvtRead(c, EVENT_BUF_ADDR | EV_RESET_COMPLETE, b, 5);
-        if (b[0] >= want && b[0] <= RESET_STATE_MAX) { if (!c->initLogged) LOG("reset state 0x%02X (want >= 0x%02X) after %lu", b[0], want, i); return STATUS_SUCCESS; }
+        st = NvtRead(c, EVENT_BUF_ADDR | EV_RESET_COMPLETE, b, 5);
+        if (NT_SUCCESS(st) && b[0] >= want && b[0] <= RESET_STATE_MAX) { if (!c->initLogged) LOG("reset state 0x%02X (want >= 0x%02X) after %lu", b[0], want, i); return STATUS_SUCCESS; }
         KeStallExecutionProcessor(10000);
     }
     LOG("reset state timeout: %02X %02X %02X %02X %02X (want 0x%02X)", b[0], b[1], b[2], b[3], b[4], want);
@@ -411,6 +424,7 @@ static NTSTATUS LoadFile(PCWSTR path, UCHAR **buf, ULONG *len)
         if (!*buf) st = STATUS_INSUFFICIENT_RESOURCES;
         else {
             st = ZwReadFile(h, NULL, NULL, NULL, &io, *buf, *len, NULL, NULL);
+            if (NT_SUCCESS(st) && io.Information != *len) st = STATUS_END_OF_FILE;
             if (!NT_SUCCESS(st)) { ExFreePool(*buf); *buf = NULL; }
         }
     }
@@ -537,6 +551,10 @@ VOID NtPoll(WDFTIMER t)
     ULONG i, n = 0;
     static ULONG rdfail;
     NTSTATUS rs;
+    /* A display transition can leave this device in D0 during Modern Standby.
+     * Stop here without SPI traffic or timer rearming; the display callback
+     * restarts this one-shot timer on wake. Power/lid wake uses ACPI. */
+    if (!c->polling || c->displayOff) return;
     if (!c->se) { LOG("poll: stopped (se=%p)", c->se); DiagLog("poll stopped: se=NULL"); return; }
     c->hbPolls++;
     if (!c->fwOk) {
@@ -563,7 +581,6 @@ VOID NtPoll(WDFTIMER t)
                 c->lastRecover = now.QuadPart; c->deadPolls = 0;
                 if (!c->initLogged) DiagLog("readfail -> BringUp");
                 BringUp(c);
-                if (!c->fwOk) c->fwOk = TRUE;
             }
         }
         goto rearm;
@@ -669,7 +686,7 @@ VOID NtPoll(WDFTIMER t)
     for (i = 0; i < n; i++) c->lastCid[i] = rep.c[i].cid;
     c->lastFingers = n;
 rearm:
-    if (c->polling) WdfTimerStart(t, WDF_REL_TIMEOUT_IN_MS(n ? 4 : 12));
+    if (c->polling && !c->displayOff) WdfTimerStart(t, WDF_REL_TIMEOUT_IN_MS(n ? 4 : 12));
     else LOG("poll: polling flag cleared - timer not re-armed");
 }
 
@@ -726,7 +743,9 @@ static NTSTATUS DispPowerCb(LPCGUID SettingGuid, PVOID Value, ULONG ValueLength,
     PDEV_CTX c = (PDEV_CTX)Context;
     if (c && SettingGuid && Value && ValueLength == sizeof(ULONG) && IsEqualGUID(SettingGuid, &ELISH_GUID_CONSOLE_DISPLAY_STATE)) {
         ULONG st = *(ULONG *)Value;
+        InterlockedExchange(&c->displayOff, st == 0);
         if (st == 1) InterlockedExchange(&c->dispWake, 1);
+        if (st != 0 && c->polling && c->poll) WdfTimerStart(c->poll, WDF_REL_TIMEOUT_IN_MS(1));
     }
     return STATUS_SUCCESS;
 }
@@ -735,6 +754,8 @@ NTSTATUS NtPrepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST xl)
 {
     PDEV_CTX c = GetCtx(dev); ULONG i;
     UNREFERENCED_PARAMETER(raw);
+    c->initLogged = FALSE;
+    SelectPanel(c);
     for (i = 0; i < WdfCmResourceListGetCount(xl); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR r = WdfCmResourceListGetDescriptor(xl, i);
         if (r->Type == CmResourceTypeMemory && !c->se) {
@@ -758,6 +779,8 @@ NTSTATUS NtRelease(WDFDEVICE dev, WDFCMRESLIST xl)
     c->polling = FALSE;
     if (c->poll) WdfTimerStop(c->poll, TRUE);
     if (c->fwCache) { ExFreePool(c->fwCache); c->fwCache = NULL; c->fwCacheLen = 0; }
+    c->panelVendor = ELISH_PANEL_AUTO;
+    c->fwOk = FALSE;
     if (c->se) { MmUnmapIoSpace(c->se, c->seLen); c->se = NULL; }
     return STATUS_SUCCESS;
 }
@@ -795,13 +818,13 @@ static VOID DiagLog(PCSTR line)
 static VOID BringUp(PDEV_CTX c)
 {
     static const PCWSTR files[] = {
-        L"\\SystemRoot\\System32\\drivers\\novatek_nt36523_k81a_fw01.bin",
-        L"\\SystemRoot\\System32\\drivers\\novatek_nt36523_k81a_fw02.bin",
         L"\\SystemRoot\\System32\\drivers\\novatek_nt36523_fw01.bin",
         L"\\SystemRoot\\System32\\drivers\\novatek_nt36523_fw02.bin"
     };
-    UCHAR b[40]; ULONG i; NTSTATUS st;
+    UCHAR b[40]; NTSTATUS st;
     c->fwOk = FALSE;
+    // Only a selected panel is allowed here; never try another vendor on failure.
+    if (c->panelVendor != ELISH_PANEL_CSOT && c->panelVendor != ELISH_PANEL_BOE) return;
     if (!c->initLogged) { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "BringUp start"); DiagLog(msg); }
     st = GeniInit(c);
     if (!c->initLogged) { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "GeniInit st=%08X", st); DiagLog(msg); }
@@ -819,13 +842,19 @@ static VOID BringUp(PDEV_CTX c)
         if (!c->initLogged) LOG("download from RAM cache len=%lu -> %08X", c->fwCacheLen, st);
         if (NT_SUCCESS(st)) c->fwOk = TRUE;
     } else {
-        for (i = 0; i < RTL_NUMBER_OF(files) && !c->fwOk; i++) {
+        {
+            ULONG i = c->panelVendor - 1;
             UCHAR *fw = NULL; ULONG len = 0;
             st = LoadFile(files[i], &fw, &len);
             LOG("firmware %ws st=%08X len=%lu", files[i], st, len);
-            if (!NT_SUCCESS(st)) continue;
+            if (!NT_SUCCESS(st)) {
+                CHAR msg[96];
+                RtlStringCbPrintfA(msg, sizeof(msg), "fw[%lu] load=%08X; no cross-panel fallback", i + 1, st);
+                DiagLog(msg);
+                return;
+            }
             st = Download(c, fw, len);
-            { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[%lu] len=%lu dl=%08X", i, len, st); DiagLog(msg); }
+            { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[%lu] len=%lu dl=%08X", i + 1, len, st); DiagLog(msg); }
             LOG("download %ws -> %08X", files[i], st);
             if (NT_SUCCESS(st)) {
                 c->fwOk = TRUE;

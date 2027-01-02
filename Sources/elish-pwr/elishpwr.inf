@@ -11,12 +11,15 @@ DriverVer   = 11/21/2026,1.0.2.0
 PnpLockdown = 1
 
 [DestinationDirs]
+ElishFirmware1 = 12
 DefaultDestDir = 13
 
 [SourceDisksNames]
 1 = %Disk%,,,""
 
 [SourceDisksFiles]
+htbtfw20.tlv = 1,"firmware"
+htnv20.bin = 1,"firmware"
 elishpwr.sys = 1,,
 
 [Manufacturer]
@@ -26,7 +29,7 @@ elishpwr.sys = 1,,
 %Desc% = Pw_Inst, ACPI\ELIS6390
 
 [Pw_Inst.NT]
-CopyFiles = Pw_Files
+CopyFiles = Pw_Files,ElishFirmware1
 
 [Pw_Files]
 elishpwr.sys
@@ -52,3 +55,7 @@ KmdfLibraryVersion = 1.31
 Mfg  = "Xiaomi Pad 5 Pro Windows Project"
 Disk = "elishpwr install disk"
 Desc = "Xiaomi Pad 5 Pro Wireless & Bluetooth (QCA6390)"
+
+[ElishFirmware1]
+htbtfw20.tlv
+htnv20.bin

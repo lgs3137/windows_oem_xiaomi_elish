@@ -1,0 +1,36 @@
+#include "version.h"
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION HVX_VERSION
+PRODUCTVERSION HVX_VERSION
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEOS VOS_NT_WINDOWS32
+#ifdef HVX_UMD
+FILETYPE VFT_DLL
+#else
+FILETYPE VFT_DRV
+FILESUBTYPE VFT2_DRV_DISPLAY
+#endif
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "Xiaomi Pad 5 Pro Windows Project"
+   VALUE "ProductName", "Elish Hexagon 698 HVX"
+   VALUE "FileVersion", HVX_VERSION_TEXT
+   VALUE "ProductVersion", HVX_VERSION_TEXT
+#ifdef HVX_UMD
+   VALUE "FileDescription", "Hexagon 698 user-mode compute driver"
+   VALUE "OriginalFilename", "elish-hvx12.dll"
+#else
+   VALUE "FileDescription", "Hexagon 698 compute miniport"
+   VALUE "OriginalFilename", "elish-hvx.sys"
+#endif
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

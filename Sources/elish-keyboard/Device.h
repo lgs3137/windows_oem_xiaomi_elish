@@ -1,19 +1,3 @@
-/*++
-
-Module Name:
-
-    device.h
-
-Abstract:
-
-    This file contains the device definitions.
-
-Environment:
-
-    Kernel-mode Driver Framework
-
---*/
-
 EXTERN_C_START
 
 typedef struct _DEVICE_CONTEXT
@@ -22,6 +6,12 @@ typedef struct _DEVICE_CONTEXT
     BOOLEAN IsNotifyInterface;
     LONG InD0;
     LONG InReadPending;
+    volatile LONG DisplayOff;
+    volatile LONG RefreshGpio;
+    volatile LONG InReadFailures;
+    volatile LONG DisplayWasOff;
+    volatile LONG64 ResetDue;
+    PVOID DisplayRegistration;
     USBD_PIPE_HANDLE OutPipeHandle;
     USBD_PIPE_HANDLE InPipeHandle;
     WDFTIMER KeepAliveTimer;
@@ -42,6 +32,7 @@ ElishKeyboardCreateDevice(
 
 EVT_WDF_DEVICE_D0_ENTRY ElishKeyboardEvtDeviceD0Entry;
 EVT_WDF_DEVICE_D0_EXIT ElishKeyboardEvtDeviceD0Exit;
+EVT_WDF_OBJECT_CONTEXT_CLEANUP ElishKeyboardDeviceCleanup;
 EVT_WDF_TIMER ElishKeyboardKeepAliveTimer;
 EVT_WDF_WORKITEM ElishKeyboardKeepAliveWorkItem;
 EVT_WDF_REQUEST_COMPLETION_ROUTINE ElishInReadCompletion;

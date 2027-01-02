@@ -1,0 +1,47 @@
+[Defines]
+  INF_VERSION = 0x0001001B
+  BASE_NAME = ElishBootManagerLib
+  FILE_GUID = 50FB3166-7D0B-4F6F-82AB-95B9724E4B50
+  MODULE_TYPE = DXE_DRIVER
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS = DeviceBootManagerLib|DXE_DRIVER
+[Sources]
+  PlatformBootManager.c
+  ElishBootStorage.c
+  ElishEfiBoot.c
+  ElishPower.c
+  ElishTouchPanel.c
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  MsCorePkg/MsCorePkg.dec
+  QcomPkg/QcomPkg.dec
+  elishPkg/elish.dec
+[LibraryClasses]
+  DebugLib
+  BaseLib
+  BaseMemoryLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiLib
+  UefiBootManagerLib
+  RfsProtectionLib
+  CacheMaintenanceLib
+  DevicePathLib
+  MemoryAllocationLib
+  PrintLib
+[Guids]
+  gSdCardInitGuid
+  gEfiEventExitBootServicesGuid
+  gEfiGlobalVariableGuid
+[Protocols]
+  gQcomScmProtocolGuid
+  gElishBootGuardProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiBlockIoProtocolGuid
+  gEfiSimpleTextInProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEfiFirmwareVolume2ProtocolGuid
+  gEfiMemCardInfoProtocolGuid
+  gQcomPmicPonProtocolGuid

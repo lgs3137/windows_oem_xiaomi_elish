@@ -68,6 +68,7 @@ void    elish_sns_init(void);
 void    elish_sns_publish_tftp(void);
 void    elish_sns_on_qrtr(u32 type, u32 snode, u32 sport, u32 dport, const u8 *payload, u32 len);
 void    elish_sns_tick(void);
+void    elish_sns_set_display(BOOLEAN active);
 
 void    elish_fastrpc_on_rx(const u8 *data, u32 len);
 void    elish_fastrpc_try_start(void);

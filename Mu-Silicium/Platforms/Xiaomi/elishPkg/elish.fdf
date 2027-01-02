@@ -84,32 +84,26 @@ READ_LOCK_STATUS   = TRUE
   !include Include/RAW.inc
 
   # RAM Manager
+  INF elishPkg/Drivers/ElishBootGuardDxe/ElishBootGuardDxe.inf
   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
 
   # SmBios
   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
   INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf
 
-  # Runtime Boot Variable Shim
-  INF elishPkg/Drivers/BootVarShimDxe/BootVarShimDxe.inf
-
-  # PM8150B Auto OTG & PM8150 RTC Clock
-  INF elishPkg/Drivers/ElishUsbDxe/ElishUsbDxe.inf
-  INF elishPkg/Drivers/ElishOtgDxe/ElishOtgDxe.inf
-  INF elishPkg/Drivers/ElishClockDxe/ElishClockDxe.inf
-
   # PCIe0 (QCA6390 Wi-Fi)
   INF elishPkg/Drivers/PcieInitDxe/PcieInitDxe.inf
+  INF elishPkg/Drivers/AutoMassStorageDxe/AutoMassStorageDxe.inf
 
   # ACPI
   INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
   INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
-  INF RuleOverride = ACPITABLE elish/AcpiTables.inf
+  INF RuleOverride = ACPITABLE elishPkg/Acpi/AcpiTables.inf
 
   # Device Tree
   #INF EmbeddedPkg/Drivers/DtPlatformDxe/DtPlatformDxe.inf
   #FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
-  #  SECTION RAW = pipaPkg/FdtBlob/sm8250-xiaomi-pipa.dtb
+  #  SECTION RAW = elishPkg/FdtBlob/sm8250-xiaomi-elish.dtb
   #  SECTION UI = "DeviceTreeBlob"
   #}
 

@@ -1,21 +1,18 @@
-/*++
-
-Module Name:
-
-    driver.c
-
-Abstract:
-
-    This file contains the driver entry points and callbacks.
-
-Environment:
-
-    Kernel-mode Driver Framework
-
---*/
-
 #include "driver.h"
 #include "driver.tmh"
+#include <ntstrsafe.h>
+
+/* Opt-in resume diagnostics: timing/register status, never HID reports. */
+static REGHANDLE ElishKeyboardTraceHandle;
+static const GUID ElishKeyboardTraceProvider =
+    {0xe1158250,0x0102,0x454e,{0x89,0x47,0xc6,0x31,0x0b,0x61,0x01,0x18}};
+VOID ElishKeyboardTrace(PCWSTR Stage, ULONG Value)
+{
+    WCHAR text[160];
+    if (ElishKeyboardTraceHandle && NT_SUCCESS(RtlStringCchPrintfW(text,RTL_NUMBER_OF(text),
+        L"t=%llu stage=%s value=%08x",KeQueryInterruptTime()/10000,Stage,Value)))
+        (VOID)EtwWriteString(ElishKeyboardTraceHandle,4,1,NULL,text);
+}
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text (INIT, DriverEntry)
@@ -55,6 +52,7 @@ DriverEntry(
     }
 
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: DriverEntry ok\n");
+    (VOID)EtwRegister(&ElishKeyboardTraceProvider,NULL,NULL,&ElishKeyboardTraceHandle);
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit");
     return status;
 }
@@ -86,4 +84,8 @@ ElishKeyboardEvtDriverContextCleanup(
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Entry");
     WPP_CLEANUP(WdfDriverWdmGetDriverObject((WDFDRIVER)DriverObject));
+    if (ElishKeyboardTraceHandle) {
+        EtwUnregister(ElishKeyboardTraceHandle);
+        ElishKeyboardTraceHandle = 0;
+    }
 }

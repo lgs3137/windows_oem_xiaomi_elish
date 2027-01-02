@@ -1,0 +1,21 @@
+[Defines]
+  INF_VERSION = 0x0001001B
+  BASE_NAME = ElishBootGuardDxe
+  FILE_GUID = 27A36693-51C0-4B51-B2CB-FE15133AE6D8
+  MODULE_TYPE = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT = ElishBootGuardDxeEntry
+[Sources]
+  ElishBootGuardDxe.c
+[Packages]
+  MdePkg/MdePkg.dec
+  elishPkg/elish.dec
+[LibraryClasses]
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+[Guids]
+  gEfiEventExitBootServicesGuid
+[Protocols]
+  gElishBootGuardProtocolGuid
+[Depex]
+  TRUE

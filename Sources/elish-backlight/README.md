@@ -19,5 +19,3 @@
 2. **显示状态联动**：通过 `PoRegisterPowerSettingCallback` 监听 `GUID_CONSOLE_DISPLAY_STATE`；系统通知显示器关闭（`on == 0`）时保存并关闭背光，开启时恢复。睡眠/唤醒时背光跟随该回调（睡眠黑屏、唤醒亮屏）。
 3. **IOCTL 与脚本控制**：暴露 `IOCTL_ELISHBL_GET_INFO` (`0x8A112400`)、`IOCTL_ELISHBL_SET_LEVEL` (`0x8A112404`)、`IOCTL_ELISHBL_READ_REG` (`0x8A112408`)、`IOCTL_ELISHBL_SET_POWER` (`0x8A11240C`)。
 
-## 4. 已知限制
-- 本机 Modern Standby（S0ix）进入较长时间待机时，SoC 侧仍可能因 GPU/SMMU 电源域掉电状态丢失而硬复位（详见 `Sources/elish-gpu/CHANGELOG.zh-CN.md` 的 V31–V36 记录）；在根因完全解决前，建议保持 `powercfg /change monitor-timeout-ac 0` 与 `standby-timeout-ac 0`，避免自动进入深度待机。
