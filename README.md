@@ -218,7 +218,8 @@ sudo mkdir -p /boot/EFI/Microsoft/Boot /boot/Boot /boot/sources
 
 #### 1. 下载本项目并解压到 `/root`目录下, 如：`/root/windows_oem_xiaomi_elish`
 
-若使用发布包 `windows_oem_xiaomi_elish.zip`，解压后根目录是 `Mu-elish.img`（可刷入引导）与 `windows_oem_xiaomi_elish/` 子目录；下面命令中的 `repo` 指向该子目录即可（即 `repo=/root/windows_oem_xiaomi_elish/windows_oem_xiaomi_elish`）。直接克隆仓库时 `repo=/root/windows_oem_xiaomi_elish`。
+若使用发布包 [windows_oem_xiaomi_elish.zip](https://github.com/lgs3137/windows_oem_xiaomi_elish/releases)，解压后根目录是 `Mu-elish.img`（可刷入引导）与 `windows_oem_xiaomi_elish/` 子目录；
+
 
 #### 2. 下载并解压提取[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)里`boot.wim`文件到 `/boot/sources` 目录下，如：`/boot/sources/boot.wim`
 
