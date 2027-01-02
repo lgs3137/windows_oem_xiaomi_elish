@@ -164,7 +164,7 @@ Platform/Drivers 与 Platform/Kona 的驱动目录统一使用无数字前缀名
 | 安装完整驱动，按提示重启 | 平板 | `.\install-all.ps1` |
 | 查看磁吸盖、传感器、键盘和电源记录 | 平板 | `.\install-all.ps1 -Lid Status` |
 
-使用配套的最新 `Mu-elish.img` 和同批次的 `Platform` 目录。当前镜像 SHA-256 前缀为 `8a598bb56b63`，隐藏规则为 `ELISHHID` revision 4，空驱动已归档，不加入升级检查；验证状态见 [退役记录](others/elish/windows/20270101-elish-hide/README.md)。脚本会导入随包证书、校验 QCDX 并按清单安装驱动。各驱动的 INF 负责将本包固件安装到 Windows 所需位置。使用自签名驱动前请确认签名来源可信，平板已开启测试签名。使用项目自带的已签名包时可以跳过编译。
+脚本会导入随包证书、校验 QCDX 并按清单安装驱动。各驱动的 INF 负责将本包固件安装到 Windows 所需位置。使用自签名驱动前请确认签名来源可信，平板已开启测试签名。使用项目自带的已签名包时可以跳过编译。
 
 ### 第一部分：准备工作
 
