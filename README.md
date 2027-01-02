@@ -38,8 +38,8 @@ windows_oem_xiaomi_elish/
 | **双电芯电量计与快充** | ✅ 已适配 | `elish-batt` + `elish-batt.ps1` | SPMI 读取 PM8150B 电量/电压/电流，支持 15W–18W SMB5 PPS 11V快充与温控降流 |
 | **屏幕背光** | ✅ 已适配 | `elish-backlight` + `elish-brightness.ps1` | QUP I2C 控制 KTZ8866 (`0x11`)，支持动态调光、SPMI PON 电源键短按息屏/亮屏及 VHF 内核态 `Win+L` 锁屏联动 |
 | **触控屏** | ✅ 已适配 | `elish-touch` | QUP0 SE4 GENI SPI (`0x00990000`) 轮询读取 NT36523 并上报 HID（含看门狗内存固件缓存重刷） |
-| **官方磁吸键盘** | ✅ 已适配 | [elish-keyboard](Sources/elish-keyboard/README.md) | LPASS LPI GPIO9 上拉，维护 HID 输入和 MCU 保活 |
-| **合盖睡眠与开盖唤醒** | 已验证 | [elish-sensors](Sources/elish-sensors/README.md#官方键盘盖的霍尔开关) | 读取 GPIO110 霍尔开关，按 Windows 电源计划执行。深度低功耗唤醒待验证 |
+| **官方磁吸键盘** | ✅ 已适配 | `elish-keyboard` | LPASS LPI GPIO9 上拉，维护 HID 输入和 MCU 保活 |
+| **合盖睡眠与开盖唤醒** | ✅ 已适配 | `elish-sensors` | 读取 GPIO110 霍尔开关，按 Windows 电源计划执行。深度低功耗唤醒待验证 |
 | **8 扬声器与内置麦克风** | ✅ 已适配 | `elish-audio` + `adsp.*` + `cs35l41*` | ADSP PAS 启动（含预清理与冷启动自动重试）+ MI2S2 + 8× CS35L41 + WCD9380 (`SWR2` + `TXMACRO` + `TX_CODEC_DMA_TX_3`) |
 | **三轴+光感传感器** | ✅ 已适配 | `elish-sensors` + `slpi.*` | SLPI PAS 启动（含重加载前旧状态清理）+ FastRPC + QMI SSC -> Windows HID Sensor Class（加速度/陀螺仪/磁力计/环境光） |
 | **北斗 / GPS 定位** | ✅ 已适配 | `elish-gps` + `elish-gps.ps1` | QUP0 SE5 GENI UART @ 921600 -> `COMx`（默认关闭省电，支持脚本热启/热关/调试） |
@@ -50,11 +50,11 @@ windows_oem_xiaomi_elish/
 | **Adreno 650** | ✅ 已适配 | `Platform\QCDX\GPU`，`ACPI\QCOM253A` | 动态调频，默认上限 670 MHz。 |
 | **集成视频** | ✅ 已适配 | `Platform\QCDX\GPU` | H.264 硬解最高实测 3840×2160。Windows 自动枚举、激活高通 H.264 和 HEVC 编码器，FFmpeg 硬编及重启复验通过。内置 UFS 若被误标为便携系统，见[验收与修复方法](Sources/elish-qcdx/QCDX.md#集成视频验收)。 |
 | **可信执行环境** | ✅ 已适配 | `Platform\QCDX\TrEE` | QcTrEE 绑定 `ACPI\QCOM2576`，提供 PassThrough、MemSharing 和原生文件服务。 |
-| **侧边指纹 / Windows Hello** | ✅ 已适配 Goodix **FPC 待实机验收** | [elish-fingerprint](Sources/elish-fingerprint/README.md)，`elish-fingerprint` | 原厂 QTEE TA + KMDF WBDI + WBF；Goodix 录入、正误手指、删除、双指、重启持久化及睡眠恢复已通过。FPC1540 已核对本机 HAL 并补齐协议，未作硬件验收。 |
-| **Hexagon 698** | ✅ 已适配 | `elish-npu` 与 Windows ML 自定义算子 | 设备管理器列为 Hexagon 698 Compute DSP，FastRPC 三档与 Windows ML 自定义矩阵算子均通过实机验证。独立计算子设备支持 D3D12 Generic 和 DirectML。详细验证见 [NPU 说明](Sources/elish-npu/README.md)。 |
-| **前置摄像头** | ✅ 已适配 | CSOT 实机已验证 OV8856 经 CSIPHY4、CSID1、IFE1 WM23 采集 1632×1224 RAW10。Windows 识别为前置相机，通过 AVStream 输出 1280×960，目标 15 帧/秒。支持 WinRT 拍照和录像。见[摄像头说明](Sources/elish-camera/README.md)。 |
-| **后置主摄** | ✅ 已适配 | OV13B10 采集 2104×1560 RAW10，CN3927V 支持持续追焦和应用手动调焦。 |
-| **后置副摄** | ✅ 已适配 | Hi556 使用 1296×972 合并读出预览，保留 2592×1944 RAW10 单帧诊断。三路相机均输出 1280×960，轮流使用。副摄提供彩色图像，尚无双摄同步及深度图。见[三摄说明](Sources/elish-camera/README.md)。 |
+| **侧边指纹 / Windows Hello** | ✅ 已适配 | `elish-fingerprint` | 真机验证Goodix **FPC 待实机验收** 原厂 QTEE TA + KMDF WBDI + WBF；Goodix 录入、正误手指、删除、双指、重启持久化及睡眠恢复已通过。FPC1540 已核对本机 HAL 并补齐协议，未作硬件验收。 |
+| **Hexagon 698** | ✅ 已适配 | `elish-npu` | 设备管理器列为 Hexagon 698 Compute DSP，FastRPC 三档与 Windows ML 自定义矩阵算子均通过实机验证。独立计算子设备支持 D3D12 Generic 和 DirectML。详细验证见 [NPU 说明](Sources/elish-npu/README.md)。 |
+| **前置摄像头** | ✅ 已适配 | `elish-camera` | OV8856 经 CSIPHY4、CSID1、IFE1 WM23 采集 1632×1224 RAW10。Windows 识别为前置相机，通过 AVStream 输出 1280×960，目标 15 帧/秒。支持 WinRT 拍照和录像。见[摄像头说明](Sources/elish-camera/README.md)。 |
+| **后置主摄** | ✅ 已适配 | `elish-camera` | OV13B10 采集 2104×1560 RAW10，CN3927V 支持持续追焦和应用手动调焦。 |
+| **后置副摄** | ✅ 已适配 | `elish-camera` | Hi556 使用 1296×972 合并读出预览，保留 2592×1944 RAW10 单帧诊断。三路相机均输出 1280×960，轮流使用。副摄提供彩色图像，尚无双摄同步及深度图。见[三摄说明](Sources/elish-camera/README.md)。 |
 
 
 ---
